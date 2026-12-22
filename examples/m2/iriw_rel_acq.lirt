@@ -1,0 +1,102 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64 u64 u64 u64)  # (@0:effect[sync] @1:effect[exit]) -> (effect[sync] effect[exit])
+  const.u64 8 -> %0
+  const.u64 0 -> %1
+  const.u64 1 -> %2
+  const.u64 42 -> %3
+  push-stack[8 8] -> (c0 '0 '1 s1 %4 %5 %6)  # @2 -> (@3 @4 @5)
+  %4 br-div-len[8]
+    case 0 (%7) =>
+      %7 br-uncons-len
+        case 0 (%8) =>
+          %0 exit  # @1
+        case 1 ('2 %9 %10) =>
+          %10 br-uncons-len
+            case 0 (%11) =>
+              %11 %9 cast-pos-val -> %14
+              %5 %6 %7 cast-mem[u64] -> %15  # @5 -> @6
+              push-stack[8 8] -> (c1 '4 '5 s2 %16 %17 %18)  # @3 -> (@7 @8 @9)
+              %16 br-div-len[8]
+                case 0 (%19) =>
+                  %19 br-uncons-len
+                    case 0 (%20) =>
+                      %0 exit  # @1
+                    case 1 ('6 %21 %22) =>
+                      %22 br-uncons-len
+                        case 0 (%23) =>
+                          %23 %21 cast-pos-val -> %26
+                          %17 %18 %19 cast-mem[u64] -> %27  # @9 -> @10
+                          %15 %14 (%1) put  # @6 -> @11
+                          # %15 %14 @11 promote-atomic -> @12
+                          # @12 split-cap[1/2 1/2] -> (@13 @14)
+                          %27 %26 (%1) put  # @10 -> @15
+                          # %27 %26 @15 promote-atomic -> @16
+                          # @16 split-cap[1/2 1/2] -> (@17 @18)
+                          # @14 split-cap[1/4 1/4] -> (@19 @20)
+                          # @18 split-cap[1/4 1/4] -> (@21 @22)
+                          (%15 %14 %27 %26 %2 %0) br-spawn[&1] subst[c0:=c0 c1:=c1 '0:='0 '1:='1 '2:='4 '3:='5]  # (@19 @21 @20 @22 @17) @0
+                            case 0 (^0 %28 | @23) =>
+                              %15 %14 (%2) atomic-store[u64 release system]  # @13 @0
+                              %28 thread-join -> (%29 %30 %31 %32)  # @23 -> (@24 @25 @26 @27 @28)
+                              # @24 @26 join-cap -> @29
+                              # @25 @27 join-cap -> @30
+                              # @13 @29 join-cap -> @31
+                              # @28 @30 join-cap -> @32
+                              # %15 %14 @31 demote-atomic -> @33
+                              # %27 %26 @32 demote-atomic -> @34
+                              # @34 drop-mem -> @35
+                              %27 uncast-mem -> %33  # @35 -> @36
+                              %33 pop-stack  # @7 @8 @36 -> @37
+                              # @33 drop-mem -> @38
+                              %15 uncast-mem -> %34  # @38 -> @39
+                              %34 pop-stack  # @37 @4 @39 -> @40
+                              (%29 %30 %31 %32) ret  # (@0 @1)
+                            case 1 =>
+                              %0 exit  # @1
+                          end-branch
+                        case 1 ('7 %24 %25) =>
+                          %0 exit  # @1
+                      end-branch
+                  end-branch
+                case 1 =>
+                  %0 exit  # @1
+              end-branch
+            case 1 ('3 %12 %13) =>
+              %0 exit  # @1
+          end-branch
+      end-branch
+    case 1 =>
+      %0 exit  # @1
+  end-branch
+end-fn
+
+fn fast &1 forall[c0 c1 '0 '1 '2 '3] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3] %4:u64 %5:u64) -> (u64 u64 u64 u64)  # (@0:effect[sync] @1:atomic[u64 c0 '0 '1 1/4] @2:atomic[u64 c1 '2 '3 1/4] @3:atomic[u64 c0 '0 '1 1/4] @4:atomic[u64 c1 '2 '3 1/4] @5:atomic[u64 c1 '2 '3 1/2]) -> (effect[sync] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4] atomic[u64 c1 '2 '3 1/2])
+  (%0 %1 %2 %3) br-spawn[&2] subst[c0:=c0 c1:=c1 '0:='0 '1:='1 '2:='2 '3:='3]  # (@1 @2 @3 @4) @0
+    case 0 (^0 %6 | @7) =>
+      %2 %3 (%4) atomic-store[u64 release system]  # @5 @0
+      %6 thread-join -> (%7 %8 %9 %10)  # @7 -> (@8 @9 @10 @11)
+      (%7 %8 %9 %10) ret  # (@0 @8 @9 @10 @11 @5)
+    case 1 =>
+      (%5 %5 %5 %5) ret  # (@0 @1 @2 @3 @4 @5)
+  end-branch
+end-fn
+
+fn fast &2 forall[c0 c1 '0 '1 '2 '3] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3]) -> (u64 u64 u64 u64)  # (@0:effect[sync] @1:atomic[u64 c0 '0 '1 1/4] @2:atomic[u64 c1 '2 '3 1/4] @3:atomic[u64 c0 '0 '1 1/4] @4:atomic[u64 c1 '2 '3 1/4]) -> (effect[sync] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4])
+  (%0 %1 %2 %3) br-spawn[&3] subst[c0:=c0 c1:=c1 '0:='0 '1:='1 '2:='2 '3:='3]  # (@3 @4) @0
+    case 0 (^0 %4 | @6) =>
+      %0 %1 atomic-load[u64 acquire system] -> (%5)  # @1 @0
+      %2 %3 atomic-load[u64 acquire system] -> (%6)  # @2 @0
+      %4 thread-join -> (%7 %8)  # @6 -> (@7 @8)
+      (%5 %6 %7 %8) ret  # (@0 @1 @2 @7 @8)
+    case 1 =>
+      const.u64 8 -> %9
+      (%9 %9 %9 %9) ret  # (@0 @1 @2 @3 @4)
+  end-branch
+end-fn
+
+fn fast &3 forall[c0 c1 '0 '1 '2 '3] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3]) -> (u64 u64)  # (@0:effect[sync] @1:atomic[u64 c0 '0 '1 1/4] @2:atomic[u64 c1 '2 '3 1/4]) -> (effect[sync] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4])
+  %2 %3 atomic-load[u64 acquire system] -> (%4)  # @2 @0
+  %0 %1 atomic-load[u64 acquire system] -> (%5)  # @1 @0
+  (%4 %5) ret  # (@0 @1 @2)
+end-fn

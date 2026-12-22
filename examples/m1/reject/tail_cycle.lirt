@@ -1,0 +1,5 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()
+  () tail-call &0
+end-fn

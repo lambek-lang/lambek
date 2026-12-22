@@ -1,0 +1,9 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()
+  # brand-new ~7 -> @1
+  # @1 drop-brand
+  # brand-new ~7 -> @2
+  # @2 drop-brand
+  () ret
+end-fn

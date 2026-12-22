@@ -1,0 +1,604 @@
+lirt v1 main &0 flags [rec]
+
+pack P1 pools 0 slots 4 disc unit send sync
+  arm exists[c0 '0 '1 '2] (ptr[u32 c0 '0 '2] len[4 '0 '1] len[4 '1 '2] u64)  # (base[c0 '0 '2] mem[u32 c0 '0 '1 1] mem[u32 c0 '1 '2 uninit])
+end-pack
+
+pack P0 pools 0 slots 3 disc niche-null[0] send sync
+  arm ()
+  arm exists[c0 '0 '1 '2] (ptr[u32 c0 '0 '2] len[4 '0 '1] len[4 '1 '2])  # (base[c0 '0 '2] mem[u32 c0 '0 '1 1] mem[u32 c0 '1 '2 uninit])
+end-pack
+
+fn fast &0 () -> (u64)
+  const.u64 64 -> %0
+  jp j0 exists[!0] (%1:pack-slot[P0 !0 0] %2:pack-slot[P0 !0 1] %3:pack-slot[P0 !0 2])  # (@1:pack-cap[P0 !0] @2:stack-top[0 s0])
+    (%1 %2 %3) br-open-pack[P0] !0  # @1
+      case 0 ([] () () | ()) =>
+        const.u64 0 -> %7
+        (%7) ret
+      case 1 ([c0 '0 '1 '2] (%4 %5 %6) () | (@3 @4 @5)) =>
+        const.u64 0 -> %8
+        (%4 %5 %6 %8 %0) call &1 subst[c0:=c0 '0:='0 '1:='1 '2:='2] fresh[c1 '3 '4 '5] -> (%9 %10 %11)  # (@3 @4 @5) -> (@6 @7 @8)
+        const.u64 1 -> %12
+        (%9 %10 %11 %0 %12 %8) call &3 subst[c0:=c1 '0:='3 '1:='4 '2:='5] fresh[!1] -> (%13 %14 %15 %16)  # (@6 @7 @8) -> (@9)
+        (%13 %14 %15 %16) open-pack[P1] !1 exists[c2 '6 '7 '8] -> (%17 %18 %19 %20)  # @9 -> (@10 @11 @12)
+        # @11 drop-mem -> @13
+        # @13 @12 join-mem -> @14
+        %17 uncast-mem -> %21  # @14 -> @15
+        %21 free-cell  # @10 @15
+        (%20) ret
+    end-branch
+  in
+    const.u64 4 -> %22
+    const.u64 256 -> %23
+    %23 br-nz
+      case 0 (%24) =>
+        %24 %22 br-alloc-cell[4]
+          case 0 (c3 '9 '10 %25 %26 %27 | @16 @17) =>
+            %25 br-div-len[4]
+              case 0 (%28) =>
+                %26 %27 %28 cast-mem[u32] -> %29  # @16 -> @18
+                const.u32 0 -> %30
+                %28 zero-len[4 lo] -> %31
+                # @18 %31 %28 mem-split -> (@19 @20)
+                # @19 empty-mem-share -> @21
+                (%31 %28) loop exists['11] wits['11:='9] (%32:len[4 '9 '11] %33:len[4 '11 '10])  # (@21 @20 @17 @0) -> (@22:mem[u32 c3 '9 '11 1] @23:mem[u32 c3 '11 '10 uninit] @24:base[c3 '9 '10] @25:stack-top[0 s0])
+                  %33 br-uncons-len
+                    case 0 (%34) =>
+                      # %34 @23 cast-pos-cap-sym -> @26
+                      # @26 empty-mem-share -> @27
+                      # @22 @27 join-mem -> @28
+                      # %34 @28 cast-pos-cap -> @29
+                      %28 zero-len[4 hi] -> %37
+                      # @29 %28 %37 mem-split -> (@30 @31)
+                      # @31 empty-mem-uninit -> @32
+                      (%29 %28 %37) mk-pack[P0 1] !2 wits[c0:=c3 '0:='9 '1:='10 '2:='10] -> (%38 %39 %40)  # (@24 @30 @32) -> @33
+                      (%38 %39 %40) jmp j0 wits[!0:=!2]  # (@33 @25)
+                    case 1 ('12 %35 %36) =>
+                      %35 one-len -> %41
+                      %29 %32 %33 ptr-split[4] -> (%42 %43)
+                      %43 %41 %36 ptr-split[4] -> (%44 %45)
+                      # @23 %41 %36 mem-split -> (@34 @35)
+                      %44 %35 (%30) put  # @34 -> @36
+                      # @22 @36 join-mem -> @37
+                      %32 %41 len-join -> %46
+                      %36 br-uncons-len
+                        case 0 (%47) =>
+                          # %47 @35 cast-pos-cap-sym -> @38
+                          # @38 empty-mem-share -> @39
+                          # @37 @39 join-mem -> @40
+                          # %47 @40 cast-pos-cap -> @41
+                          %28 zero-len[4 hi] -> %50
+                          # @41 %28 %50 mem-split -> (@42 @43)
+                          # @43 empty-mem-uninit -> @44
+                          (%29 %28 %50) mk-pack[P0 1] !3 wits[c0:=c3 '0:='9 '1:='10 '2:='10] -> (%51 %52 %53)  # (@24 @42 @44) -> @45
+                          (%51 %52 %53) jmp j0 wits[!0:=!3]  # (@45 @25)
+                        case 1 ('125 %48 %49) =>
+                          %48 one-len -> %54
+                          %29 %46 %36 ptr-split[4] -> (%55 %56)
+                          %56 %54 %49 ptr-split[4] -> (%57 %58)
+                          # @35 %54 %49 mem-split -> (@46 @47)
+                          %57 %48 (%30) put  # @46 -> @48
+                          # @37 @48 join-mem -> @49
+                          %46 %54 len-join -> %59
+                          %49 br-uncons-len
+                            case 0 (%60) =>
+                              # %60 @47 cast-pos-cap-sym -> @50
+                              # @50 empty-mem-share -> @51
+                              # @49 @51 join-mem -> @52
+                              # %60 @52 cast-pos-cap -> @53
+                              %28 zero-len[4 hi] -> %63
+                              # @53 %28 %63 mem-split -> (@54 @55)
+                              # @55 empty-mem-uninit -> @56
+                              (%29 %28 %63) mk-pack[P0 1] !4 wits[c0:=c3 '0:='9 '1:='10 '2:='10] -> (%64 %65 %66)  # (@24 @54 @56) -> @57
+                              (%64 %65 %66) jmp j0 wits[!0:=!4]  # (@57 @25)
+                            case 1 ('159 %61 %62) =>
+                              %61 one-len -> %67
+                              %29 %59 %49 ptr-split[4] -> (%68 %69)
+                              %69 %67 %62 ptr-split[4] -> (%70 %71)
+                              # @47 %67 %62 mem-split -> (@58 @59)
+                              %70 %61 (%30) put  # @58 -> @60
+                              # @49 @60 join-mem -> @61
+                              %59 %67 len-join -> %72
+                              %62 br-uncons-len
+                                case 0 (%73) =>
+                                  # %73 @59 cast-pos-cap-sym -> @62
+                                  # @62 empty-mem-share -> @63
+                                  # @61 @63 join-mem -> @64
+                                  # %73 @64 cast-pos-cap -> @65
+                                  %28 zero-len[4 hi] -> %76
+                                  # @65 %28 %76 mem-split -> (@66 @67)
+                                  # @67 empty-mem-uninit -> @68
+                                  (%29 %28 %76) mk-pack[P0 1] !5 wits[c0:=c3 '0:='9 '1:='10 '2:='10] -> (%77 %78 %79)  # (@24 @66 @68) -> @69
+                                  (%77 %78 %79) jmp j0 wits[!0:=!5]  # (@69 @25)
+                                case 1 ('306 %74 %75) =>
+                                  %74 one-len -> %80
+                                  %29 %72 %62 ptr-split[4] -> (%81 %82)
+                                  %82 %80 %75 ptr-split[4] -> (%83 %84)
+                                  # @59 %80 %75 mem-split -> (@70 @71)
+                                  %83 %74 (%30) put  # @70 -> @72
+                                  # @61 @72 join-mem -> @73
+                                  %72 %80 len-join -> %85
+                                  (%85 %75) cont-loop wits['11:='306]  # (@73 @71 @24 @25)
+                              end-branch
+                          end-branch
+                      end-branch
+                  end-branch
+                end-loop
+              case 1 =>
+                %26 free-cell  # @17 @16
+                () mk-pack[P0 0] !6 -> (%86 %87 %88)  # () -> @74
+                (%86 %87 %88) jmp j0 wits[!0:=!6]  # (@74 @0)
+            end-branch
+          case 1 =>
+            () mk-pack[P0 0] !7 -> (%89 %90 %91)  # () -> @75
+            (%89 %90 %91) jmp j0 wits[!0:=!7]  # (@75 @0)
+        end-branch
+      case 1 =>
+        () mk-pack[P0 0] !8 -> (%92 %93 %94)  # () -> @76
+        (%92 %93 %94) jmp j0 wits[!0:=!8]  # (@76 @0)
+    end-branch
+  end-jp
+end-fn
+
+fn fast &1 forall[c0 '0 '1 '2] exists[c1 '3 '4 '5] (%0:ptr[u32 c0 '0 '2] %1:len[4 '0 '1] %2:len[4 '1 '2] %3:u64 %4:u64) -> (ptr[u32 c1 '3 '5] len[4 '3 '4] len[4 '4 '5])  # (@0:base[c0 '0 '2] @1:mem[u32 c0 '0 '1 1] @2:mem[u32 c0 '1 '2 uninit]) -> (base[c1 '3 '5] mem[u32 c1 '3 '4 1] mem[u32 c1 '4 '5 uninit])
+  %3 %4 lt -> %5
+  %5 trunc.u8 -> %6
+  %6 br-switch[1]
+    case 0 =>
+      (%0 %1 %2) ret wits[c1:=c0 '3:='0 '4:='1 '5:='2]  # (@0 @1 @2)
+    case 1 =>
+      const.u64 1 -> %7
+      const.u64 2 -> %8
+      const.u64 3 -> %9
+      const.u64 4 -> %10
+      const.u64 16 -> %11
+      const.u64 16 -> %12
+      const.u64 16 -> %13
+      const.u64 16 -> %14
+      const.u64 1 -> %15
+      (%3) loop (%16:u64)  # (@0 @1 @2 @3) -> (@4:base[c0 '0 '2] @5:mem[u32 c0 '0 '1 1] @6:mem[u32 c0 '1 '2 uninit] @7:stack-top[0 s0])
+        jp j67 (%17:u32)  # (@8:stack-top[0 s0] @9:base[c0 '0 '2] @10:mem[u32 c0 '0 '1 1] @11:mem[u32 c0 '1 '2 uninit])
+          jp j1 ()  # (@12:base[c0 '0 '2] @13:mem[u32 c0 '0 '1 1] @14:mem[u32 c0 '1 '2 uninit] @15:stack-top[0 s0])
+            %16 %7 add -> %18
+            %18 %4 lt -> %19
+            %19 trunc.u8 -> %20
+            %20 br-switch[1]
+              case 0 =>
+                (%0 %1 %2) ret wits[c1:=c0 '3:='0 '4:='1 '5:='2]  # (@12 @13 @14)
+              case 1 =>
+                jp j124 (%21:u32)  # (@16:stack-top[0 s0] @17:base[c0 '0 '2] @18:mem[u32 c0 '0 '1 1] @19:mem[u32 c0 '1 '2 uninit])
+                  jp j129 ()  # (@20:base[c0 '0 '2] @21:mem[u32 c0 '0 '1 1] @22:mem[u32 c0 '1 '2 uninit] @23:stack-top[0 s0])
+                    %16 %8 add -> %22
+                    %22 %4 lt -> %23
+                    %23 trunc.u8 -> %24
+                    %24 br-switch[1]
+                      case 0 =>
+                        (%0 %1 %2) ret wits[c1:=c0 '3:='0 '4:='1 '5:='2]  # (@20 @21 @22)
+                      case 1 =>
+                        jp j179 (%25:u32)  # (@24:stack-top[0 s0] @25:base[c0 '0 '2] @26:mem[u32 c0 '0 '1 1] @27:mem[u32 c0 '1 '2 uninit])
+                          jp j184 ()  # (@28:base[c0 '0 '2] @29:mem[u32 c0 '0 '1 1] @30:mem[u32 c0 '1 '2 uninit] @31:stack-top[0 s0])
+                            %16 %9 add -> %26
+                            %26 %4 lt -> %27
+                            %27 trunc.u8 -> %28
+                            %28 br-switch[1]
+                              case 0 =>
+                                (%0 %1 %2) ret wits[c1:=c0 '3:='0 '4:='1 '5:='2]  # (@28 @29 @30)
+                              case 1 =>
+                                jp j194 (%29:u32)  # (@32:stack-top[0 s0] @33:base[c0 '0 '2] @34:mem[u32 c0 '0 '1 1] @35:mem[u32 c0 '1 '2 uninit])
+                                  jp j199 ()  # (@36:base[c0 '0 '2] @37:mem[u32 c0 '0 '1 1] @38:mem[u32 c0 '1 '2 uninit] @39:stack-top[0 s0])
+                                    %16 %10 add -> %30
+                                    %30 %4 lt -> %31
+                                    %31 trunc.u8 -> %32
+                                    %32 br-switch[1]
+                                      case 0 =>
+                                        (%0 %1 %2) ret wits[c1:=c0 '3:='0 '4:='1 '5:='2]  # (@36 @37 @38)
+                                      case 1 =>
+                                        (%30) cont-loop  # (@36 @37 @38 @39)
+                                    end-branch
+                                  in
+                                    %26 %1 br-lt
+                                      case 0 (%33) =>
+                                        %33 %1 split-idx-pos -> ('362 '363 %34 %35 %36)
+                                        %0 %1 %2 ptr-split[4] -> (%37 %38)
+                                        %35 one-len -> %39
+                                        %39 %36 len-join -> %40
+                                        %37 %34 %40 ptr-split[4] -> (%41 %42)
+                                        %42 %39 %36 ptr-split[4] -> (%43 %44)
+                                        # @34 %34 %40 mem-split -> (@40 @41)
+                                        # @41 %39 %36 mem-split -> (@42 @43)
+                                        %43 %35 (%29) store  # @42
+                                        # @42 @43 join-mem -> @44
+                                        # @40 @44 join-mem -> @45
+                                        () jmp j199  # (@33 @45 @35 @32)
+                                      case 1 =>
+                                        () jmp j199  # (@33 @34 @35 @32)
+                                    end-branch
+                                  end-jp
+                                in
+                                  %26 %11 lt -> %45
+                                  %45 trunc.u8 -> %46
+                                  %46 br-switch[1]
+                                    case 0 =>
+                                      %26 %7 shr -> %47
+                                      %47 trunc.u32 -> %48
+                                      (%48) jmp j194  # (@31 @28 @29 @30)
+                                    case 1 =>
+                                      %26 trunc.u32 -> %49
+                                      (%49) jmp j194  # (@31 @28 @29 @30)
+                                  end-branch
+                                end-jp
+                            end-branch
+                          in
+                            %22 %1 br-lt
+                              case 0 (%50) =>
+                                %50 %1 split-idx-pos -> ('402 '403 %51 %52 %53)
+                                %0 %1 %2 ptr-split[4] -> (%54 %55)
+                                %52 one-len -> %56
+                                %56 %53 len-join -> %57
+                                %54 %51 %57 ptr-split[4] -> (%58 %59)
+                                %59 %56 %53 ptr-split[4] -> (%60 %61)
+                                # @26 %51 %57 mem-split -> (@46 @47)
+                                # @47 %56 %53 mem-split -> (@48 @49)
+                                %60 %52 (%25) store  # @48
+                                # @48 @49 join-mem -> @50
+                                # @46 @50 join-mem -> @51
+                                () jmp j184  # (@25 @51 @27 @24)
+                              case 1 =>
+                                () jmp j184  # (@25 @26 @27 @24)
+                            end-branch
+                          end-jp
+                        in
+                          %22 %12 lt -> %62
+                          %62 trunc.u8 -> %63
+                          %63 br-switch[1]
+                            case 0 =>
+                              %22 %7 shr -> %64
+                              %64 trunc.u32 -> %65
+                              (%65) jmp j179  # (@23 @20 @21 @22)
+                            case 1 =>
+                              %22 trunc.u32 -> %66
+                              (%66) jmp j179  # (@23 @20 @21 @22)
+                          end-branch
+                        end-jp
+                    end-branch
+                  in
+                    %18 %1 br-lt
+                      case 0 (%67) =>
+                        %67 %1 split-idx-pos -> ('152 '153 %68 %69 %70)
+                        %0 %1 %2 ptr-split[4] -> (%71 %72)
+                        %69 one-len -> %73
+                        %73 %70 len-join -> %74
+                        %71 %68 %74 ptr-split[4] -> (%75 %76)
+                        %76 %73 %70 ptr-split[4] -> (%77 %78)
+                        # @18 %68 %74 mem-split -> (@52 @53)
+                        # @53 %73 %70 mem-split -> (@54 @55)
+                        %77 %69 (%21) store  # @54
+                        # @54 @55 join-mem -> @56
+                        # @52 @56 join-mem -> @57
+                        () jmp j129  # (@17 @57 @19 @16)
+                      case 1 =>
+                        () jmp j129  # (@17 @18 @19 @16)
+                    end-branch
+                  end-jp
+                in
+                  %18 %13 lt -> %79
+                  %79 trunc.u8 -> %80
+                  %80 br-switch[1]
+                    case 0 =>
+                      %18 %7 shr -> %81
+                      %81 trunc.u32 -> %82
+                      (%82) jmp j124  # (@15 @12 @13 @14)
+                    case 1 =>
+                      %18 trunc.u32 -> %83
+                      (%83) jmp j124  # (@15 @12 @13 @14)
+                  end-branch
+                end-jp
+            end-branch
+          in
+            %16 %1 br-lt
+              case 0 (%84) =>
+                %84 %1 split-idx-pos -> ('12 '13 %85 %86 %87)
+                %0 %1 %2 ptr-split[4] -> (%88 %89)
+                %86 one-len -> %90
+                %90 %87 len-join -> %91
+                %88 %85 %91 ptr-split[4] -> (%92 %93)
+                %93 %90 %87 ptr-split[4] -> (%94 %95)
+                # @10 %85 %91 mem-split -> (@58 @59)
+                # @59 %90 %87 mem-split -> (@60 @61)
+                %94 %86 (%17) store  # @60
+                # @60 @61 join-mem -> @62
+                # @58 @62 join-mem -> @63
+                () jmp j1  # (@9 @63 @11 @8)
+              case 1 =>
+                () jmp j1  # (@9 @10 @11 @8)
+            end-branch
+          end-jp
+        in
+          %16 %14 lt -> %96
+          %96 trunc.u8 -> %97
+          %97 br-switch[1]
+            case 0 =>
+              %16 %15 shr -> %98
+              %98 trunc.u32 -> %99
+              (%99) jmp j67  # (@7 @4 @5 @6)
+            case 1 =>
+              %16 trunc.u32 -> %100
+              (%100) jmp j67  # (@7 @4 @5 @6)
+          end-branch
+        end-jp
+      end-loop
+  end-branch
+end-fn
+
+fn fast &3 forall[c0 '0 '1 '2] exists[!0] (%0:ptr[u32 c0 '0 '2] %1:len[4 '0 '1] %2:len[4 '1 '2] %3:u64 %4:u64 %5:u64) -> (pack-slot[P1 !0 0] pack-slot[P1 !0 1] pack-slot[P1 !0 2] pack-slot[P1 !0 3])  # (@0:base[c0 '0 '2] @1:mem[u32 c0 '0 '1 1] @2:mem[u32 c0 '1 '2 uninit]) -> (pack-cap[P1 !0])
+  const.u64 0 -> %6
+  %4 %6 eq -> %7
+  %7 trunc.u8 -> %8
+  %8 br-switch[1]
+    case 0 =>
+      const.u64 1 -> %9
+      (%0 %1 %2 %4 %5 %6) loop exists[c1 '3 '4 '5] wits[c1:=c0 '3:='0 '4:='1 '5:='2] (%10:ptr[u32 c1 '3 '5] %11:len[4 '3 '4] %12:len[4 '4 '5] %13:u64 %14:u64 %15:u64)  # (@0 @1 @2 @3) -> (@4:base[c1 '3 '5] @5:mem[u32 c1 '3 '4 1] @6:mem[u32 c1 '4 '5 uninit] @7:stack-top[0 s0])
+        (%10 %11 %12 %15 %3 %14) call &4 subst[c0:=c1 '0:='3 '1:='4 '2:='5] fresh[!0] -> (%16 %17 %18 %19)  # (@4 @5 @6) -> (@8)
+        (%16 %17 %18 %19) open-pack[P1] !0 exists[c2 '6 '7 '8] -> (%20 %21 %22 %23)  # @8 -> (@9 @10 @11)
+        %13 %9 sub -> %24
+        %6 %24 eq -> %25
+        %25 trunc.u8 -> %26
+        %26 br-switch[1]
+          case 0 =>
+            (%20 %21 %22 %24 %23 %6) cont-loop wits[c1:=c2 '3:='6 '4:='7 '5:='8]  # (@9 @10 @11 @7)
+          case 1 =>
+            (%20 %21 %22 %23) mk-pack[P1 0] !1 wits[c0:=c2 '0:='6 '1:='7 '2:='8] -> (%27 %28 %29 %30)  # (@9 @10 @11) -> @12
+            (%27 %28 %29 %30) ret wits[!0:=!1]  # (@12)
+        end-branch
+      end-loop
+    case 1 =>
+      (%0 %1 %2 %5) mk-pack[P1 0] !2 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%31 %32 %33 %34)  # (@0 @1 @2) -> @13
+      (%31 %32 %33 %34) ret wits[!0:=!2]  # (@13)
+  end-branch
+end-fn
+
+fn fast &2 (%0:u64) -> (u32)
+  const.u64 16 -> %1
+  %0 %1 lt -> %2
+  %2 trunc.u8 -> %3
+  %3 br-switch[1]
+    case 0 =>
+      const.u64 1 -> %4
+      %0 %4 shr -> %5
+      %5 trunc.u32 -> %6
+      (%6) ret
+    case 1 =>
+      %0 trunc.u32 -> %7
+      (%7) ret
+  end-branch
+end-fn
+
+fn fast &4 forall[c0 '0 '1 '2] exists[!0] (%0:ptr[u32 c0 '0 '2] %1:len[4 '0 '1] %2:len[4 '1 '2] %3:u64 %4:u64 %5:u64) -> (pack-slot[P1 !0 0] pack-slot[P1 !0 1] pack-slot[P1 !0 2] pack-slot[P1 !0 3])  # (@0:base[c0 '0 '2] @1:mem[u32 c0 '0 '1 1] @2:mem[u32 c0 '1 '2 uninit]) -> (pack-cap[P1 !0])
+  %3 %4 lt -> %6
+  %6 trunc.u8 -> %7
+  %7 br-switch[1]
+    case 0 =>
+      (%0 %1 %2 %5) mk-pack[P1 0] !0 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%8 %9 %10 %11)  # (@0 @1 @2) -> @4
+      (%8 %9 %10 %11) ret wits[!0:=!0]  # (@4)
+    case 1 =>
+      const.u64 64 -> %12
+      const.u64 0 -> %13
+      const.u64 1 -> %14
+      const.u64 1 -> %15
+      const.u64 2 -> %16
+      const.u64 2 -> %17
+      const.u64 31 -> %18
+      const.u64 31 -> %19
+      const.u32 0 -> %20
+      const.u64 31 -> %21
+      const.u32 0 -> %22
+      (%0 %1 %2 %3 %5) loop exists[c1 '3 '4 '5] wits[c1:=c0 '3:='0 '4:='1 '5:='2] (%23:ptr[u32 c1 '3 '5] %24:len[4 '3 '4] %25:len[4 '4 '5] %26:u64 %27:u64)  # (@0 @1 @2 @3) -> (@5:base[c1 '3 '5] @6:mem[u32 c1 '3 '4 1] @7:mem[u32 c1 '4 '5 uninit] @8:stack-top[0 s0])
+        jp j172 exists[c3 '9 '10 '11] (%28:ptr[u32 c3 '9 '11] %29:len[4 '9 '10] %30:len[4 '10 '11] %31:u64)  # (@9:base[c3 '9 '11] @10:mem[u32 c3 '9 '10 1] @11:mem[u32 c3 '10 '11 uninit] @12:stack-top[0 s0])
+          %26 %14 add -> %32
+          %27 %31 add -> %33
+          %32 %4 lt -> %34
+          %34 trunc.u8 -> %35
+          %35 br-switch[1]
+            case 0 =>
+              (%28 %29 %30 %33) mk-pack[P1 0] !1 wits[c0:=c3 '0:='9 '1:='10 '2:='11] -> (%36 %37 %38 %39)  # (@9 @10 @11) -> @13
+              (%36 %37 %38 %39) ret wits[!0:=!1]  # (@13)
+            case 1 =>
+              (%28 %29 %30 %32 %33) cont-loop wits[c1:=c3 '3:='9 '4:='10 '5:='11]  # (@9 @10 @11 @12)
+          end-branch
+        in
+          (%26 %12 %13) loop (%40:u64 %41:u64 %42:u64)  # (@5 @6 @7 @8) -> (@14:base[c1 '3 '5] @15:mem[u32 c1 '3 '4 1] @16:mem[u32 c1 '4 '5 uninit] @17:stack-top[0 s0])
+            jp j68 (%43:u32)  # (@18:mem[u32 c1 '4 '5 uninit] @19:mem[u32 c1 '3 '4 1] @20:base[c1 '3 '5] @21:stack-top[0 s0])
+              %43 to-word -> %44
+              %40 %44 eq -> %45
+              %45 trunc.u8 -> %46
+              %46 br-switch[1]
+                case 0 =>
+                  %41 %15 sub -> %47
+                  %42 %15 add -> %48
+                  %13 %47 eq -> %49
+                  %49 trunc.u8 -> %50
+                  jp j1165 (%51:u32)  # (@22:mem[u32 c1 '4 '5 uninit] @23:mem[u32 c1 '3 '4 1] @24:base[c1 '3 '5] @25:stack-top[0 s0])
+                    %51 to-word -> %52
+                    %44 %52 eq -> %53
+                    %53 trunc.u8 -> %54
+                    %54 br-switch[1]
+                      case 0 =>
+                        %41 %16 sub -> %55
+                        %42 %17 add -> %56
+                        %13 %55 eq -> %57
+                        %57 trunc.u8 -> %58
+                        %58 br-switch[1]
+                          case 0 =>
+                            (%52 %55 %56) cont-loop  # (@24 @23 @22 @25)
+                          case 1 =>
+                            %52 %18 mul -> %59
+                            %56 %59 add -> %60
+                            (%23 %24 %25 %60) jmp j172 wits[c3:=c1 '9:='3 '10:='4 '11:='5]  # (@24 @23 @22 @25)
+                        end-branch
+                      case 1 =>
+                        %44 %19 mul -> %61
+                        %48 %61 add -> %62
+                        (%23 %24 %25 %62) jmp j172 wits[c3:=c1 '9:='3 '10:='4 '11:='5]  # (@24 @23 @22 @25)
+                    end-branch
+                  in
+                    %44 %24 br-lt
+                      case 0 (%63) =>
+                        %63 %24 split-idx-pos -> ('2628 '2629 %64 %65 %66)
+                        %23 %24 %25 ptr-split[4] -> (%67 %68)
+                        %65 one-len -> %69
+                        %69 %66 len-join -> %70
+                        %67 %64 %70 ptr-split[4] -> (%71 %72)
+                        %72 %69 %66 ptr-split[4] -> (%73 %74)
+                        # @19 %64 %70 mem-split -> (@26 @27)
+                        # @27 %69 %66 mem-split -> (@28 @29)
+                        %73 %65 load -> (%75)  # @28
+                        # @28 @29 join-mem -> @30
+                        # @26 @30 join-mem -> @31
+                        (%75) jmp j1165  # (@18 @31 @20 @21)
+                      case 1 =>
+                        (%20) jmp j1165  # (@18 @19 @20 @21)
+                    end-branch
+                  end-jp
+                case 1 =>
+                  %40 %21 mul -> %76
+                  %42 %76 add -> %77
+                  (%23 %24 %25 %77) jmp j172 wits[c3:=c1 '9:='3 '10:='4 '11:='5]  # (@20 @19 @18 @21)
+              end-branch
+            in
+              %40 %24 br-lt
+                case 0 (%78) =>
+                  %78 %24 split-idx-pos -> ('76 '77 %79 %80 %81)
+                  %23 %24 %25 ptr-split[4] -> (%82 %83)
+                  %80 one-len -> %84
+                  %84 %81 len-join -> %85
+                  %82 %79 %85 ptr-split[4] -> (%86 %87)
+                  %87 %84 %81 ptr-split[4] -> (%88 %89)
+                  # @15 %79 %85 mem-split -> (@32 @33)
+                  # @33 %84 %81 mem-split -> (@34 @35)
+                  %88 %80 load -> (%90)  # @34
+                  # @34 @35 join-mem -> @36
+                  # @32 @36 join-mem -> @37
+                  (%90) jmp j68  # (@16 @37 @14 @17)
+                case 1 =>
+                  (%22) jmp j68  # (@16 @15 @14 @17)
+              end-branch
+            end-jp
+          end-loop
+        end-jp
+      end-loop
+  end-branch
+end-fn
+
+fn fast &5 forall[c0 '0 '1 '2] exists[!0] (%0:ptr[u32 c0 '0 '2] %1:len[4 '0 '1] %2:len[4 '1 '2] %3:u64 %4:u64 %5:u64) -> (pack-slot[P1 !0 0] pack-slot[P1 !0 1] pack-slot[P1 !0 2] pack-slot[P1 !0 3])  # (@0:base[c0 '0 '2] @1:mem[u32 c0 '0 '1 1] @2:mem[u32 c0 '1 '2 uninit]) -> (pack-cap[P1 !0])
+  const.u64 0 -> %6
+  %4 %6 eq -> %7
+  %7 trunc.u8 -> %8
+  %8 br-switch[1]
+    case 0 =>
+      const.u64 1 -> %9
+      const.u64 2 -> %10
+      const.u64 2 -> %11
+      const.u64 31 -> %12
+      const.u64 31 -> %13
+      const.u32 0 -> %14
+      const.u64 31 -> %15
+      const.u64 31 -> %16
+      const.u32 0 -> %17
+      (%3 %4 %5) loop (%18:u64 %19:u64 %20:u64)  # (@0 @1 @2 @3) -> (@4:base[c0 '0 '2] @5:mem[u32 c0 '0 '1 1] @6:mem[u32 c0 '1 '2 uninit] @7:stack-top[0 s0])
+        jp j1 (%21:u32)  # (@8:mem[u32 c0 '1 '2 uninit] @9:mem[u32 c0 '0 '1 1] @10:base[c0 '0 '2] @11:stack-top[0 s0])
+          %21 to-word -> %22
+          %18 %22 eq -> %23
+          %23 trunc.u8 -> %24
+          %24 br-switch[1]
+            case 0 =>
+              %19 %9 sub -> %25
+              %20 %9 add -> %26
+              %6 %25 eq -> %27
+              %27 trunc.u8 -> %28
+              %28 br-switch[1]
+                case 0 =>
+                  jp j271 (%29:u32)  # (@12:mem[u32 c0 '1 '2 uninit] @13:mem[u32 c0 '0 '1 1] @14:base[c0 '0 '2] @15:stack-top[0 s0])
+                    %29 to-word -> %30
+                    %22 %30 eq -> %31
+                    %31 trunc.u8 -> %32
+                    %32 br-switch[1]
+                      case 0 =>
+                        %19 %10 sub -> %33
+                        %20 %11 add -> %34
+                        %6 %33 eq -> %35
+                        %35 trunc.u8 -> %36
+                        %36 br-switch[1]
+                          case 0 =>
+                            (%30 %33 %34) cont-loop  # (@14 @13 @12 @15)
+                          case 1 =>
+                            %30 %12 mul -> %37
+                            %34 %37 add -> %38
+                            (%0 %1 %2 %38) mk-pack[P1 0] !0 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%39 %40 %41 %42)  # (@14 @13 @12) -> @16
+                            (%39 %40 %41 %42) ret wits[!0:=!0]  # (@16)
+                        end-branch
+                      case 1 =>
+                        %22 %13 mul -> %43
+                        %26 %43 add -> %44
+                        (%0 %1 %2 %44) mk-pack[P1 0] !1 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%45 %46 %47 %48)  # (@14 @13 @12) -> @17
+                        (%45 %46 %47 %48) ret wits[!0:=!1]  # (@17)
+                    end-branch
+                  in
+                    %22 %1 br-lt
+                      case 0 (%49) =>
+                        %49 %1 split-idx-pos -> ('457 '458 %50 %51 %52)
+                        %0 %1 %2 ptr-split[4] -> (%53 %54)
+                        %51 one-len -> %55
+                        %55 %52 len-join -> %56
+                        %53 %50 %56 ptr-split[4] -> (%57 %58)
+                        %58 %55 %52 ptr-split[4] -> (%59 %60)
+                        # @9 %50 %56 mem-split -> (@18 @19)
+                        # @19 %55 %52 mem-split -> (@20 @21)
+                        %59 %51 load -> (%61)  # @20
+                        # @20 @21 join-mem -> @22
+                        # @18 @22 join-mem -> @23
+                        (%61) jmp j271  # (@8 @23 @10 @11)
+                      case 1 =>
+                        (%14) jmp j271  # (@8 @9 @10 @11)
+                    end-branch
+                  end-jp
+                case 1 =>
+                  %22 %15 mul -> %62
+                  %26 %62 add -> %63
+                  (%0 %1 %2 %63) mk-pack[P1 0] !2 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%64 %65 %66 %67)  # (@10 @9 @8) -> @24
+                  (%64 %65 %66 %67) ret wits[!0:=!2]  # (@24)
+              end-branch
+            case 1 =>
+              %18 %16 mul -> %68
+              %20 %68 add -> %69
+              (%0 %1 %2 %69) mk-pack[P1 0] !3 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%70 %71 %72 %73)  # (@10 @9 @8) -> @25
+              (%70 %71 %72 %73) ret wits[!0:=!3]  # (@25)
+          end-branch
+        in
+          %18 %1 br-lt
+            case 0 (%74) =>
+              %74 %1 split-idx-pos -> ('9 '10 %75 %76 %77)
+              %0 %1 %2 ptr-split[4] -> (%78 %79)
+              %76 one-len -> %80
+              %80 %77 len-join -> %81
+              %78 %75 %81 ptr-split[4] -> (%82 %83)
+              %83 %80 %77 ptr-split[4] -> (%84 %85)
+              # @5 %75 %81 mem-split -> (@26 @27)
+              # @27 %80 %77 mem-split -> (@28 @29)
+              %84 %76 load -> (%86)  # @28
+              # @28 @29 join-mem -> @30
+              # @26 @30 join-mem -> @31
+              (%86) jmp j1  # (@6 @31 @4 @7)
+            case 1 =>
+              (%17) jmp j1  # (@6 @5 @4 @7)
+          end-branch
+        end-jp
+      end-loop
+    case 1 =>
+      const.u64 31 -> %87
+      %3 %87 mul -> %88
+      %5 %88 add -> %89
+      (%0 %1 %2 %89) mk-pack[P1 0] !4 wits[c0:=c0 '0:='0 '1:='1 '2:='2] -> (%90 %91 %92 %93)  # (@0 @1 @2) -> @32
+      (%90 %91 %92 %93) ret wits[!0:=!4]  # (@32)
+  end-branch
+end-fn

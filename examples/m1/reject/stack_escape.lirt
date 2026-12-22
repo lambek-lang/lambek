@@ -1,0 +1,7 @@
+lirt v1 main &0 flags []
+
+fn fast &0 exists[c0 '0 '1] () -> (ptr[u8@1 c0 '0 '1])
+  push-stack[32 32] -> (c0 '0 '1 s1 %0 %1 %2)  # @0 -> (@1 @2 @3)
+  %1 pop-stack  # @1 @2 @3 -> @4
+  (%1) ret wits[c0:=c0 '0:='0 '1:='1]
+end-fn

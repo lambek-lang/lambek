@@ -1,0 +1,5 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()  # (@0:effect[sync]) -> ()
+  () ret
+end-fn

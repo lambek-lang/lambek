@@ -1,0 +1,3 @@
+session LambekHello = LambekStd +
+  theories
+    Hello

@@ -1,0 +1,11 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 1 slots 1 disc niche-null[0] send sync
+  arm ()
+  arm exists['0 '1] (ptr[u64 $p0 '0 '1]) zero(is-one[8 '0 '1])
+end-pack
+
+fn fast &0 forall[c0 $0 '0 '1] exists[!0] (%0:ptr[P0[$0; optPtr] c0 '0 '1] %1:is-one[8 '0 '1]) -> (pack-slot[P0 ($0) !0 0])  # (@0:effect[sync] @1:atomic[aptr[P0 $0] c0 '0 '1 1/2] @2:pool-cap[$0 1/2 ro]) -> (effect[sync] atomic[aptr[P0 $0] c0 '0 '1 1/2] pool-cap[$0 1/2 ro])
+  %0 %1 atomic-load[aptr[P0 $0] relaxed system] -> (%2)  # @1 @0 pool(@2) pack(!0)
+  (%2) ret wits[!0:=!0]  # (@0 @1 @2)
+end-fn

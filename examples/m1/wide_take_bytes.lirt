@@ -1,0 +1,130 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64)
+  const.u64 16 -> %0
+  const.u64 0 -> %1
+  const.u64 3 -> %2
+  %0 br-nz
+    case 0 (%3) =>
+      %3 %0 br-alloc-cell[8]
+        case 0 (c0 '0 '1 %4 %5 %6 | @1 @2) =>
+          %2 %4 br-le
+            case 0 (%7) =>
+              %7 %4 split-cut -> ('2 %8 %9)
+              %9 br-take-bytes[8]
+                case 0 ('3 %10 %11) =>
+                  %11 br-take-bytes[8]
+                    case 0 ('4 %12 %13) =>
+                      %5 free-cell  # @2 @1
+                      (%1) ret
+                    case 1 =>
+                      %10 one-len -> %14
+                      %14 len-bytes[8] -> %15
+                      %15 br-take-bytes[4]
+                        case 0 ('5 %16 %17) =>
+                          %16 one-len -> %18
+                          %18 len-bytes[4] -> %19
+                          %19 br-take-bytes[2]
+                            case 0 ('6 %20 %21) =>
+                              %20 one-len -> %22
+                              %22 len-bytes[2] -> %23
+                              %6 align-weaken[1] -> %24
+                              %24 %8 align-step -> %25
+                              %5 %8 %9 ptr-split[1] -> (%26 %27)
+                              # @1 %8 %9 mem-split -> (@3 @4)
+                              %27 %15 %11 ptr-split[1] -> (%28 %29)
+                              # @4 %15 %11 mem-split -> (@5 @6)
+                              %28 %25 %14 cast-mem[u64@1] -> %30  # @5 -> @7
+                              const.u64 18364758544493064720 -> %31
+                              %30 %10 (%31) put  # @7 -> @8
+                              %30 %10 load -> (%32)  # @8
+                              %31 %32 eq -> %33
+                              %30 uncast-mem -> %34  # @8 -> @9
+                              %34 %19 %17 ptr-split[1] -> (%35 %36)
+                              # @9 %19 %17 mem-split -> (@10 @11)
+                              %35 %25 %18 cast-mem[u32@1] -> %37  # @10 -> @12
+                              const.u32 2309737967 -> %38
+                              %37 %16 (%38) store  # @12
+                              %37 %16 load -> (%39)  # @12
+                              %38 %39 eq -> %40
+                              %40 to-word -> %41
+                              %33 %41 and -> %42
+                              %37 uncast-mem -> %43  # @12 -> @13
+                              %43 %23 %21 ptr-split[1] -> (%44 %45)
+                              # @13 %23 %21 mem-split -> (@14 @15)
+                              %44 %25 %22 cast-mem[u16@1] -> %46  # @14 -> @16
+                              const.u16 48879 -> %47
+                              %46 %20 (%47) store  # @16
+                              %46 %20 load -> (%48)  # @16
+                              %47 %48 eq -> %49
+                              %49 to-word -> %50
+                              %46 uncast-mem -> %51  # @16 -> @17
+                              %42 %50 and -> %52
+                              # @17 @15 join-mem -> @18
+                              # @18 @11 join-mem -> @19
+                              # pool-new $0 ro -> @20
+                              %34 deposit -> %53  # @20 @19 -> @21
+                              %15 br-take-bytes[4]
+                                case 0 ('7 %54 %55) =>
+                                  %54 one-len -> %56
+                                  %56 len-bytes[4] -> %57
+                                  %53 %57 %55 ptr-split[1] -> (%58 %59)
+                                  %58 %57 br-pool-cast-pod[u32@1]
+                                    case 0 (%60 %61) =>
+                                      %60 %54 load -> (%62)  # @20
+                                      %62 to-word -> %63
+                                      const.u64 2309734127 -> %64
+                                      %63 %64 eq -> %65
+                                      %52 %65 and -> %66
+                                      # @20 pool-destroy -> @22
+                                      # @22 @21 redeem -> @23
+                                      # @22 drop-imm
+                                      # @23 drop-mem -> @24
+                                      # @24 @6 join-mem -> @25
+                                      # @3 @25 join-mem -> @26
+                                      %5 free-cell  # @2 @26
+                                      (%66) ret
+                                    case 1 =>
+                                      # @20 pool-destroy -> @27
+                                      # @27 @21 redeem -> @28
+                                      # @27 drop-imm
+                                      # @28 drop-mem -> @29
+                                      # @29 @6 join-mem -> @30
+                                      # @3 @30 join-mem -> @31
+                                      %5 free-cell  # @2 @31
+                                      (%1) ret
+                                  end-branch
+                                case 1 =>
+                                  # @20 pool-destroy -> @32
+                                  # @32 @21 redeem -> @33
+                                  # @32 drop-imm
+                                  # @33 drop-mem -> @34
+                                  # @34 @6 join-mem -> @35
+                                  # @3 @35 join-mem -> @36
+                                  %5 free-cell  # @2 @36
+                                  (%1) ret
+                              end-branch
+                            case 1 =>
+                              %5 free-cell  # @2 @1
+                              (%1) ret
+                          end-branch
+                        case 1 =>
+                          %5 free-cell  # @2 @1
+                          (%1) ret
+                      end-branch
+                  end-branch
+                case 1 =>
+                  %5 free-cell  # @2 @1
+                  (%1) ret
+              end-branch
+            case 1 =>
+              %5 free-cell  # @2 @1
+              (%1) ret
+          end-branch
+        case 1 =>
+          (%1) ret
+      end-branch
+    case 1 =>
+      (%1) ret
+  end-branch
+end-fn

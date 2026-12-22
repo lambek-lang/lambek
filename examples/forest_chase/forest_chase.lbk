@@ -1,0 +1,104 @@
+package forest_chase
+
+spec prop ValidForest(xs: Seq[U32]): Prop :=
+    forall i: Nat, i < xs.len -> xs[i].toNat < xs.len
+
+pub func parent_of(i: U64) -> U32 {
+    spec { ensures result.toNat <= i.toNat }
+    if i < 16 {
+        return U32(i)
+    } else {
+        return U32(i >> 1)
+    }
+}
+
+pub func fill_forest['c](p: Slice@c[U32], n: U64) -> Unit {  # m: Mem@c[Unique; U32]
+    spec {
+        requires n.toNat == val(m).len
+        ensures ValidForest(val(m))
+    }
+    for j := 0 {  ## invariant j <= n && ValidForest(val(m))
+        if j < n {
+            if Some(i) := lt_idx(j, p) {
+                p[i] = parent_of(j)  # m
+                continue(j + 1)
+            } else {
+                return
+            }
+        } else {
+            return
+        }
+    }
+}
+
+pub func chase_root['c](p: Slice@c[U32], cur, rem, hops: U64) -> U64 {  # m: Mem@c[Unique; U32]
+    spec {
+        requires ValidForest(val(m)) && cur.toNat < val(m).len
+        ensures ValidForest(val(m))
+    }
+    for cur, rem, hops := cur, rem, hops {  ## invariant cur.toNat < val(m).len
+        if rem == 0 {
+            return cur * 31 + hops
+        }
+        if Some(i) := lt_idx(cur, p) {
+            nxt := U64(p[i])  # m
+            if nxt == cur {
+                return cur * 31 + hops
+            }
+            continue(nxt, rem - 1, hops + 1)
+        } else {  ## unreachable by auto
+            return 0
+        }
+    }
+}
+
+pub func sum_roots['c](p: Slice@c[U32], n: U64) -> U64 {  # m: Mem@c[Unique; U32]
+    spec {
+        requires ValidForest(val(m)) && n.toNat == val(m).len
+    }
+    for i, acc := 0, 0 {  ## invariant i <= n
+        if i < n {
+            score := chase_root(p, i, 64, 0)  # m
+            continue(i + 1, acc + score)
+        } else {
+            return acc
+        }
+    }
+}
+
+pub func run_rounds['c](p: Slice@c[U32], n, rounds: U64) -> U64 {  # m: Mem@c[Unique; U32]
+    spec { requires ValidForest(val(m)) && n.toNat == val(m).len }
+    for rem, acc := rounds, 0 {  ## decreases rem
+        if rem == 0 {
+            return acc
+        }
+        total := sum_roots(p, n)  # m
+        continue(rem - 1, acc + total)
+    }
+}
+
+pub func main() -> U64 {
+    n := 64
+    match alloc_u32_buf(n) {
+    case None =>
+        return 0
+    case Some(p) =>  # b, m
+        fill_forest(p, n)  # m
+        result := run_rounds(p, n, 1)  # m
+        free_u32_buf(p)  # b, m
+        return result
+    }
+}
+
+pub func bench_main() -> U64 {
+    n := 4096
+    match alloc_u32_buf(n) {
+    case None =>
+        return 0
+    case Some(p) =>  # b, m
+        fill_forest(p, n)  # m
+        result := run_rounds(p, n, 2000)  # m
+        free_u32_buf(p)  # b, m
+        return result
+    }
+}

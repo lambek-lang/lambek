@@ -1,0 +1,3 @@
+lirt v1 main &0 flags []
+
+static D0 align 1 ty P0[; word] bytes "0g" relocs ()

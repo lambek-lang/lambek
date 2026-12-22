@@ -1,0 +1,10 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64)  # (@0:effect[io]) -> (effect[io])
+  const.u64 0 -> %0
+  const.u64 73 -> %1
+  # brand-new ~0 -> @2
+  %1 io-emit  # @0
+  # @2 drop-brand
+  (%0) ret  # (@0)
+end-fn

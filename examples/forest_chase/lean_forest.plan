@@ -1,0 +1,7 @@
+# Extracted with lambek_extract --opt (fullOptProg + O3 unrolled chase & inlined sumRoots)
+# fn 4 (sumRoots): 2 unrolled chase bounds checks, arm 0
+4 0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,1,0,1 0
+4 0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1 0
+# fn 5 (chaseRoot): 2 unrolled chase bounds checks, arm 0
+5 0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 0
+5 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 0

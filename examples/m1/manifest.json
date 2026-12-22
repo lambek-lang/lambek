@@ -1,0 +1,439 @@
+{
+  "fixtures": [
+    {
+      "file": "wide_take_bytes.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 1,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 1,
+      "description": "Take eight bytes at offset 3, reject a second take from the five-byte tail, write and read u64, u32 and u16, then check the overlapping u32 through PoolRo and redeem."
+    },
+    {
+      "file": "bitops_mulhi.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 1,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 0,
+      "description": "Conjoin 108 full-word equality checks for zero counts, byte reversal and signed and unsigned high products at all four widths."
+    },
+    {
+      "file": "fib.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 55,
+      "stdout": "55\n",
+      "zero_leaks": true,
+      "allocations": 0,
+      "description": "Swap the accumulator pair on one back edge and update it on the other. Emit and return fib(10)."
+    },
+    {
+      "file": "box.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 42,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 1,
+      "description": "Pack the cell, base and initialized u64. Open the box, add 8 to 34, reload and free."
+    },
+    {
+      "file": "array.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 60,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 1,
+      "description": "Initialize three words, pack pointer, length and capacity, then fill by capacity and sum by length in separate loops."
+    },
+    {
+      "file": "wbox.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 42,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 2,
+      "description": "Store the tail pack in each of two cells. Take and free each link while summing 23 and 19."
+    },
+    {
+      "file": "arena.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 58,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 2,
+      "description": "Deposit a byte from each slab, increment both by 8 and sum. Destroy the pool and walk the linear chain to redeem and free both slabs."
+    },
+    {
+      "file": "ro_arena.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 126,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 2,
+      "description": "Deposit a heap-allocated Box[u64] (42) into a read-only PoolRo, split the pool cap, load the linear pack into .ro r, openPack via Phi_r projection, read 42 three times (sum 126), join, destroy, redeem the exact Box[u64] cell, take, open owned, and free both allocations."
+    },
+    {
+      "file": "option_box.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 34,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 1,
+      "description": "Open None, construct Some with a boxed 34, then open it, load and free. Both paths use the null niche in slot 0."
+    },
+    {
+      "file": "vtable.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 42,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 0,
+      "description": "Load the function pointer in static 9 and invoke it indirectly to add 5 to 37."
+    },
+    {
+      "file": "stack_align32.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 0,
+      "stdout": "",
+      "zero_leaks": true,
+      "allocations": 0,
+      "description": "Push a 7-byte cell and a 32-byte aligned cell, test alignment and the low five address bits, then pop in reverse order."
+    },
+    {
+      "file": "brand_scope.lirt",
+      "parse_ok": true,
+      "verify_ok": true,
+      "exit_code": 0,
+      "stdout": "73\n",
+      "zero_leaks": true,
+      "allocations": 0,
+      "description": "Create a fresh brand, emit 73, drop the brand and return zero."
+    },
+    {
+      "file": "reject/bad_version.lirt",
+      "parse_ok": false,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/bare_fnptr.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/brand_handle_escape.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/brand_reuse.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/cap_gap.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/double_use.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/drop_linear_box.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/duplicate_function.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/illegal_dup.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/invalid_hex.lirt",
+      "parse_ok": false,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/join_capture.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/leaked_cap.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/loop_unconsumed.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/malformed_expr.lirt",
+      "parse_ok": false,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/nonreduced_dyadic.lirt",
+      "parse_ok": false,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/outer_pool_linear.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/reloc_duplicate.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/reloc_misaligned.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/reloc_missing.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/reloc_oob.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/reloc_unknown.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/ro_atomic_open.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/ro_store.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/ro_store_borrowed_pack.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/ro_uninit_open.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/schema_cycle.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/spawn_non_send.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/stack_escape.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/stack_order.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/stack_unbalanced.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/tail_cc.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/tail_cycle.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/trailing_tokens.lirt",
+      "parse_ok": false,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/trap_no_tau.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    },
+    {
+      "file": "reject/vreg_gap.lirt",
+      "parse_ok": true,
+      "verify_ok": false,
+      "exit_code": null,
+      "stdout": null,
+      "zero_leaks": false,
+      "allocations": null
+    }
+  ]
+}

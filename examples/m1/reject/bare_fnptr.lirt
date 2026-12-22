@@ -1,0 +1,11 @@
+lirt v1 main &0 flags []
+sig S0 () -> ()
+
+fn fast &0 () -> ()
+  mk-fn-ptr[&1 S0] -> %0
+  () ret
+end-fn
+
+fn bare &1 () -> ()
+  () ret
+end-fn

@@ -1,0 +1,185 @@
+name = "lambek"
+version = "0.2.0"
+license = "Apache-2.0 WITH LLVM-exception"
+defaultTargets = ["LambekCheck"]
+
+[[lean_lib]]
+name = "LambekSpec"
+srcDir = "lean"
+globs = ["LambekSpec", "LambekSpec.+"]
+
+[[lean_lib]]
+name = "LambekBackend"
+srcDir = "lean"
+globs = ["LambekBackend", "LambekBackend.+"]
+
+[[lean_lib]]
+name = "LambekOracles"
+srcDir = "lean"
+globs = ["LambekOracles", "LambekOracles.+"]
+
+[[lean_lib]]
+name = "LambekText"
+srcDir = "lean"
+globs = ["LambekText.+"]
+
+[[lean_lib]]
+name = "LambekFixtureTests"
+srcDir = "lean"
+globs = ["LambekFixtureTests.+"]
+
+[[lean_lib]]
+name = "LambekCheck"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LinuxSyscalls"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LinuxSyscallsTests"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LinuxSyscallsA64"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LinuxSyscallsA64Tests"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LinuxSyscallsArm32"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LinuxSyscallsArm32Tests"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LambekVM"
+srcDir = "lean"
+globs = ["LambekVM", "LambekVM.+"]
+
+[[lean_exe]]
+name = "lambek_vm"
+root = "LambekVM.Main"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LambekEmit"
+srcDir = "lean"
+globs = ["LambekEmit.+"]
+
+[[lean_exe]]
+name = "lambek_llvm"
+root = "LambekEmit.Main"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LambekStd"
+srcDir = "lean"
+globs = ["LambekStd.+"]
+
+[[lean_lib]]
+name = "LambekExtract"
+srcDir = "lean"
+globs = ["LambekExtract.+"]
+
+[[lean_lib]]
+name = "LambekZip"
+srcDir = "lean"
+globs = ["LambekZip.+"]
+
+[[lean_exe]]
+name = "lambek_extract"
+root = "LambekExtract.Main"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LambekKernel"
+srcDir = "lean"
+globs = ["LambekKernel.+"]
+
+[[lean_lib]]
+name = "LambekProof"
+srcDir = "lean"
+globs = ["LambekProof.+"]
+
+[[lean_exe]]
+name = "lambek_native"
+root = "LambekOracles.NativeMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "lambek_wasm"
+root = "LambekEmit.WasmMain"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LambekTool"
+srcDir = "lean"
+globs = ["LambekTool.+"]
+
+[[lean_exe]]
+name = "lambek"
+root = "LambekTool.Main"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "LambekLang"
+srcDir = "lean"
+globs = ["LambekLang.+"]
+
+[[lean_exe]]
+name = "lambek_lang"
+root = "LambekLang.Main"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "CortexMRuntime"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "CortexMRuntimeTests"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "RiscVRuntime"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "RiscVRuntimeTests"
+srcDir = "runtime"
+
+[[lean_lib]]
+name = "LambekKexp"
+srcDir = "lean"
+globs = ["LambekKexp.+"]
+
+[[require]]
+name = "x86"
+git = "https://github.com/lambek-lang/x86-model.git"
+rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+subDir = "x86/lean"
+
+[[require]]
+name = "x86-user"
+git = "https://github.com/lambek-lang/x86-model.git"
+rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+subDir = "x86-user/lean"
+
+[[require]]
+name = "x86-demo"
+git = "https://github.com/lambek-lang/x86-model.git"
+rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+subDir = "x86-demo"
+
+[[lean_lib]]
+name = "LambekX86Proof"
+srcDir = "lean"
+globs = ["LambekX86Proof.+"]
+
+[[lean_lib]]
+name = "LambekX86Check"
+srcDir = "lean"

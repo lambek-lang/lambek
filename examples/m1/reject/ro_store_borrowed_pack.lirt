@@ -1,0 +1,16 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 0 slots 1 disc unit send sync
+  arm exists[c0 '0 '1] (ptr[u64 c0 '0 '1]) zero(is-one[8 '0 '1])  # (base[c0 '0 '1] mem[u64 c0 '0 '1 1])
+end-pack
+
+fn fast &0 forall[c0 c1 '0 '1 '2 '3] (%0:ptr[P0[; ptr] c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[P0[; ptr] c1 '2 '3] %3:is-one[8 '2 '3]) -> () counts(6 9 1)  # (@0:mem[P0[; ptr] c0 '0 '1 1] @1:mem[P0[; ptr] c1 '2 '3 uninit]) -> (mem[P0[; ptr] c0 '0 '1 1] mem[P0[; ptr] c1 '2 '3 1])
+  # pool-new $0 ro -> @3
+  %0 deposit -> %4  # @3 @0 -> @4
+  %4 %1 load -> (%5)  # @3 pack(!0)
+  %2 %3 (%5) put  # @1 -> @5 pack(@3)
+  # @3 pool-destroy -> @6
+  # @6 @4 redeem -> @7
+  # @6 drop-imm
+  () ret  # (@7 @5)
+end-fn

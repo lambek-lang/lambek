@@ -1,0 +1,27 @@
+session LambekStd = HOL +
+  sessions
+    "HOL-Library"
+  theories
+    LambekWord
+    LambekStd
+
+session LambekSmoke in Smoke = LambekStd +
+  theories
+    Smoke
+
+session LambekLrat in Lrat = LambekStd +
+  theories
+    Lrat
+
+session LambekLNLRef in LNLRef = LambekStd +
+  theories
+    LNLRef
+    LNLRef_Tests
+
+session LambekIntrosort in Introsort = LambekLNLRef +
+  theories
+    Introsort
+
+session LambekForest in Forest = LambekStd +
+  theories
+    ForestChase

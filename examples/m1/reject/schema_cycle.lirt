@@ -1,0 +1,9 @@
+lirt v1 main &0 flags []
+
+type T0 size 8 align 8 disc unit pools 0
+  arm fields (0:T0) pads ()
+end-type
+
+fn fast &0 () -> ()
+  () ret
+end-fn

@@ -1,0 +1,9 @@
+.lake/
+build/
+__pycache__/
+*.pyc
+*.elf
+*.o
+*.s
+!runtime/llvm_rt_*.s
+mise.local.toml

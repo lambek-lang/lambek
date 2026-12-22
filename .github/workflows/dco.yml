@@ -1,0 +1,59 @@
+name: DCO
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: Developer Certificate of Origin
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Signed-off-by trailers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          commits=$(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
+          if [ -z "$commits" ]; then
+            echo "No non-merge commits to check."
+            exit 0
+          fi
+
+          re='^[^[:space:]].* <[^[:space:]<>@]+@[^[:space:]<>@]+>$'
+          failed=0
+          for sha in $commits; do
+            subject=$(git log -1 --format='%s' "$sha")
+            trailers=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha")
+            valid=0
+            while IFS= read -r line; do
+              if [[ "$line" =~ $re ]]; then
+                valid=1
+                break
+              fi
+            done <<< "$trailers"
+
+            if [ "$valid" -eq 0 ]; then
+              echo "::error::Commit $sha ($subject) is missing a valid Signed-off-by trailer."
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo ""
+            echo "Every commit must certify the Developer Certificate of Origin (see DCO and CONTRIBUTING.md)."
+            echo "Add a 'Signed-off-by: Your Real Name <you@example.com>' trailer using:"
+            echo "  git commit --amend -s                     # single commit"
+            echo "  git rebase --signoff \"origin/${BASE_REF}\" # multiple commits"
+            exit 1
+          fi
+          echo "All commits carry a valid Signed-off-by trailer."

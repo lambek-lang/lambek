@@ -1,0 +1,9 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()
+  () tail-call &1
+end-fn
+
+fn sysv &1 () -> ()
+  () ret
+end-fn

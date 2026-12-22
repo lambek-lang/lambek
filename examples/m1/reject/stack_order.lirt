@@ -1,0 +1,9 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()
+  push-stack[32 32] -> (c0 '0 '1 s1 %0 %1 %2)  # @0 -> (@1 @2 @3)
+  push-stack[8 8] -> (c1 '2 '3 s2 %3 %4 %5)  # @1 -> (@4 @5 @6)
+  %1 pop-stack  # @4 @2 @3 -> @7
+  %4 pop-stack  # @7 @5 @6 -> @8
+  () ret
+end-fn

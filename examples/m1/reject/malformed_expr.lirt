@@ -1,0 +1,6 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64)
+  const.u64 -> %0
+  (%0) ret
+end-fn

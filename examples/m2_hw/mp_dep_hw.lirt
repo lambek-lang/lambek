@@ -1,0 +1,180 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 1 slots 1 disc niche-null[0] send sync
+  arm ()
+  arm exists['0 '1] (ptr[u64 $p0 '0 '1]) zero(is-one[8 '0 '1])
+end-pack
+
+fn fast &0 () -> (u64)  # (@0:effect[sync] @1:effect[exit] @2:effect[io]) -> (effect[sync] effect[exit] effect[io])
+  const.u64 8 -> %0
+  const.u64 0 -> %1
+  const.u64 1 -> %2
+  # pool-new $0 ro -> @4
+  # @4 split-cap[1/2 1/2] -> (@5 @6)
+  push-stack[8 8] -> (c0 '0 '1 s1 %3 %4 %5)  # @3 -> (@7 @8 @9)
+  %3 br-div-len[8]
+    case 0 (%6) =>
+      %6 br-uncons-len
+        case 0 (%7) =>
+          %0 exit  # @1
+        case 1 ('2 %8 %9) =>
+          %9 br-uncons-len
+            case 0 (%10) =>
+              %10 %8 cast-pos-val -> %13
+              %4 %5 %6 cast-mem[P0[$0; optPtr]] -> %14  # @9 -> @10
+              () mk-pack[P0 0 [$0]] !0 -> (%15)
+              %14 %13 (%15) put  # @10 -> @11 pools(@5)
+              # %14 %13 @11 pool(@5) promote-atomic -> @12
+              # @12 split-cap[1/2 1/2] -> (@13 @14)
+              push-stack[8 8] -> (c1 '4 '5 s2 %16 %17 %18)  # @7 -> (@15 @16 @17)
+              %16 br-div-len[8]
+                case 0 (%19) =>
+                  %19 br-uncons-len
+                    case 0 (%20) =>
+                      %0 exit  # @1
+                    case 1 ('6 %21 %22) =>
+                      %22 br-uncons-len
+                        case 0 (%23) =>
+                          %23 %21 cast-pos-val -> %26
+                          %17 %18 %19 cast-mem[u64] -> %27  # @17 -> @18
+                          %27 %26 (%1) put  # @18 -> @19
+                          # %27 %26 @19 promote-atomic -> @20
+                          # @20 split-cap[1/2 1/2] -> (@21 @22)
+                          const.u64 16000 -> %28
+                          %28 br-nz
+                            case 0 (%29) =>
+                              %29 %0 br-alloc-cell[8]
+                                case 0 (c2 '8 '9 %30 %31 %32 | @23 @24) =>
+                                  %30 br-div-len[8]
+                                    case 0 (%33) =>
+                                      %31 %32 %33 cast-mem[u64] -> %34  # @23 -> @25
+                                      (%14 %13 %27 %26) br-spawn[&1] subst[c0:=c0 c1:=c1 $0:=$0 '0:='0 '1:='1 '2:='4 '3:='5]  # (@13 @21 @5) @0
+                                        case 0 (^0 %35 | @26) =>
+                                          (%14 %13 %27 %26 %34 %33) br-spawn[&2] subst[c0:=c0 c1:=c1 c2:=c2 $0:=$0 '0:='0 '1:='1 '2:='4 '3:='5 '4:='8 '5:='9]  # (@14 @22 @6 @25) @0
+                                            case 0 (^1 %36 | @27) =>
+                                              %35 thread-join -> (%37)  # @26 -> (@28 @29 @30)
+                                              %36 thread-join -> (%38)  # @27 -> (@31 @32 @33 @34)
+                                              # @30 @33 join-cap -> @35
+                                              # @29 @32 join-cap -> @36
+                                              # %27 %26 @36 demote-atomic -> @37
+                                              # @37 drop-mem -> @38
+                                              %27 uncast-mem -> %39  # @38 -> @39
+                                              %39 pop-stack  # @15 @16 @39 -> @40
+                                              # @28 @31 join-cap -> @41
+                                              # %14 %13 @41 pool(@35) demote-atomic -> @42
+                                              %14 %13 take -> (%40)  # @42 -> @43 pools(@35) pack(!1)
+                                              %14 uncast-mem -> %41  # @43 -> @44
+                                              %41 pop-stack  # @40 @8 @44 -> @45
+                                              # @35 pool-destroy -> @46
+                                              # @46 @34 redeem -> @47
+                                              # @46 drop-imm
+                                              # @47 drop-mem -> @48
+                                              %34 uncast-mem -> %42  # @48 -> @49
+                                              %42 free-cell  # @24 @49
+                                              %38 io-emit  # @2
+                                              %37 br-nz
+                                                case 0 (%43) =>
+                                                  %2 exit  # @1
+                                                case 1 =>
+                                                  (%1) ret  # (@0 @1 @2)
+                                              end-branch
+                                            case 1 =>
+                                              %0 exit  # @1
+                                          end-branch
+                                        case 1 =>
+                                          %0 exit  # @1
+                                      end-branch
+                                    case 1 =>
+                                      %0 exit  # @1
+                                  end-branch
+                                case 1 =>
+                                  %0 exit  # @1
+                              end-branch
+                            case 1 =>
+                              %0 exit  # @1
+                          end-branch
+                        case 1 ('7 %24 %25) =>
+                          %0 exit  # @1
+                      end-branch
+                  end-branch
+                case 1 =>
+                  %0 exit  # @1
+              end-branch
+            case 1 ('3 %11 %12) =>
+              %0 exit  # @1
+          end-branch
+      end-branch
+    case 1 =>
+      %0 exit  # @1
+  end-branch
+end-fn
+
+fn fast &1 forall[c0 c1 $0 '0 '1 '2 '3] (%0:ptr[P0[$0; optPtr] c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3]) -> (u64)  # (@0:effect[sync] @1:atomic[aptr[P0 $0] c0 '0 '1 1/2] @2:atomic[u64 c1 '2 '3 1/2] @3:pool-cap[$0 1/2 ro]) -> (effect[sync] atomic[aptr[P0 $0] c0 '0 '1 1/2] atomic[u64 c1 '2 '3 1/2] pool-cap[$0 1/2 ro])
+  const.u64 0 -> %4
+  const.u64 1 -> %5
+  const.u64 2000 -> %6
+  () mk-pack[P0 0 [$0]] !0 -> (%7)
+  (%5 %4) loop (%8:u64 %9:u64)  # (@0 @1 @2 @3 @4) -> (@5:effect[sync] @6:atomic[aptr[P0 $0] c0 '0 '1 1/2] @7:atomic[u64 c1 '2 '3 1/2] @8:pool-cap[$0 1/2 ro] @9:stack-top[0 s0])
+    %0 %1 atomic-load[aptr[P0 $0] relaxed system] -> (%10)  # @6 @5 pool(@8) pack(!1)
+    (%10) br-open-pack[P0 [$0]] !1
+      case 0 ([] () () | ()) =>
+        cpu-relax  # @5
+        (%8 %9) cont-loop  # (@5 @6 @7 @8 @9)
+      case 1 (['4 '5] (%11) (%12) | ()) =>
+        %11 %12 load -> (%13)  # @8
+        %8 %13 xor -> %14
+        %9 %14 or -> %15
+        %0 %1 (%7) atomic-store[aptr[P0 $0] release system]  # @6 @5 pool(@8)
+        %2 %3 (%8) atomic-store[u64 release system]  # @7 @5
+        %8 %5 add -> %16
+        %8 %6 lt -> %17
+        %17 br-nz
+          case 0 (%18) =>
+            (%16 %15) cont-loop  # (@5 @6 @7 @8 @9)
+          case 1 =>
+            (%15) ret  # (@5 @6 @7 @8)
+        end-branch
+    end-branch
+  end-loop
+end-fn
+
+fn fast &2 forall[c0 c1 c2 $0 '0 '1 '2 '3 '4 '5] (%0:ptr[P0[$0; optPtr] c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3] %4:ptr[u64 c2 '4 '5] %5:len[8 '4 '5]) -> (u64)  # (@0:effect[sync] @1:atomic[aptr[P0 $0] c0 '0 '1 1/2] @2:atomic[u64 c1 '2 '3 1/2] @3:pool-cap[$0 1/2 ro] @4:mem[u64 c2 '4 '5 uninit]) -> (effect[sync] atomic[aptr[P0 $0] c0 '0 '1 1/2] atomic[u64 c1 '2 '3 1/2] pool-cap[$0 1/2 ro] reclaim[$0 u64 c2 '4 '5 1])
+  const.u64 0 -> %6
+  const.u64 1 -> %7
+  %5 zero-len[8 lo] -> %8
+  %4 %8 %5 ptr-split[8] -> (%9 %10)
+  # @4 %8 %5 mem-split -> (@6 @7)
+  # @6 empty-mem-share -> @8
+  %9 deposit -> %11  # @3 @8 -> @9
+  (%6 %10 %5) loop exists['6] wits['6:='4] (%12:u64 %13:ptr[u64 c2 '6 '5] %14:len[8 '6 '5])  # (@0 @1 @2 @3 @9 @7 @5) -> (@10:effect[sync] @11:atomic[aptr[P0 $0] c0 '0 '1 1/2] @12:atomic[u64 c1 '2 '3 1/2] @13:pool-cap[$0 1/2 ro] @14:reclaim[$0 u64 c2 '4 '6 1] @15:mem[u64 c2 '6 '5 uninit] @16:stack-top[0 s0])
+    %2 %3 atomic-load[u64 acquire system] -> (%15)  # @12 @10
+    %12 %15 xor -> %16
+    %16 br-nz
+      case 0 (%17) =>
+        cpu-relax  # @10
+        (%12 %13 %14) cont-loop wits['6:='6]  # (@10 @11 @12 @13 @14 @15 @16)
+      case 1 =>
+        %14 br-uncons-len
+          case 0 (%18) =>
+            # %18 @15 cast-pos-cap -> @17
+            %18 %13 cast-pos-val -> %21
+            # @17 empty-mem-share -> @18
+            %21 deposit -> %22  # @13 @18 -> @19
+            # %18 @14 cast-pos-cap -> @20
+            # @20 @19 join-reclaim -> @21
+            (%12) ret  # (@10 @11 @12 @13 @21)
+          case 1 ('7 %19 %20) =>
+            %12 %7 add -> %23
+            %19 one-len -> %24
+            %13 %24 %20 ptr-split[8] -> (%25 %26)
+            # @15 %24 %20 mem-split -> (@22 @23)
+            %25 %19 (%23) put  # @22 -> @24
+            %25 deposit -> %27  # @13 @24 -> @25
+            # @14 @25 join-reclaim -> @26
+            (%27) zero(%19) mk-pack[P0 1 [$0]] !0 wits['0:='6 '1:='7] -> (%28)
+            %0 %1 (%28) atomic-store[aptr[P0 $0] release system]  # @11 @10 pool(@13)
+            (%23 %26 %20) cont-loop wits['6:='7]  # (@10 @11 @12 @13 @26 @23 @16)
+        end-branch
+    end-branch
+  end-loop
+end-fn

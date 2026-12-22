@@ -1,0 +1,220 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64)  # (@0:effect[sync] @1:effect[exit] @2:effect[io]) -> (effect[sync] effect[exit] effect[io])
+  const.u64 8 -> %0
+  const.u64 0 -> %1
+  const.u64 1 -> %2
+  push-stack[8 8] -> (c0 '0 '1 s1 %3 %4 %5)  # @3 -> (@4 @5 @6)
+  %3 br-div-len[8]
+    case 0 (%6) =>
+      %6 br-uncons-len
+        case 0 (%7) =>
+          %0 exit  # @1
+        case 1 ('2 %8 %9) =>
+          %9 br-uncons-len
+            case 0 (%10) =>
+              %10 %8 cast-pos-val -> %13
+              %4 %5 %6 cast-mem[u64] -> %14  # @6 -> @7
+              %14 %13 (%1) put  # @7 -> @8
+              # %14 %13 @8 promote-atomic -> @9
+              # @9 split-cap[1/2 1/2] -> (@10 @11)
+              # @11 split-cap[1/4 1/4] -> (@12 @13)
+              push-stack[8 8] -> (c1 '4 '5 s2 %15 %16 %17)  # @4 -> (@14 @15 @16)
+              %15 br-div-len[8]
+                case 0 (%18) =>
+                  %18 br-uncons-len
+                    case 0 (%19) =>
+                      %0 exit  # @1
+                    case 1 ('6 %20 %21) =>
+                      %21 br-uncons-len
+                        case 0 (%22) =>
+                          %22 %20 cast-pos-val -> %25
+                          %16 %17 %18 cast-mem[u64] -> %26  # @16 -> @17
+                          %26 %25 (%1) put  # @17 -> @18
+                          # %26 %25 @18 promote-atomic -> @19
+                          # @19 split-cap[1/2 1/2] -> (@20 @21)
+                          # @21 split-cap[1/4 1/4] -> (@22 @23)
+                          push-stack[8 8] -> (c2 '8 '9 s3 %27 %28 %29)  # @14 -> (@24 @25 @26)
+                          %27 br-div-len[8]
+                            case 0 (%30) =>
+                              %30 br-uncons-len
+                                case 0 (%31) =>
+                                  %0 exit  # @1
+                                case 1 ('10 %32 %33) =>
+                                  %33 br-uncons-len
+                                    case 0 (%34) =>
+                                      %34 %32 cast-pos-val -> %37
+                                      %28 %29 %30 cast-mem[u64] -> %38  # @26 -> @27
+                                      %38 %37 (%1) put  # @27 -> @28
+                                      # %38 %37 @28 promote-atomic -> @29
+                                      # @29 split-cap[1/2 1/2] -> (@30 @31)
+                                      # @31 split-cap[1/4 1/4] -> (@32 @33)
+                                      push-stack[8 8] -> (c3 '12 '13 s4 %39 %40 %41)  # @24 -> (@34 @35 @36)
+                                      %39 br-div-len[8]
+                                        case 0 (%42) =>
+                                          %42 br-uncons-len
+                                            case 0 (%43) =>
+                                              %0 exit  # @1
+                                            case 1 ('14 %44 %45) =>
+                                              %45 br-uncons-len
+                                                case 0 (%46) =>
+                                                  %46 %44 cast-pos-val -> %49
+                                                  %40 %41 %42 cast-mem[u64] -> %50  # @36 -> @37
+                                                  %50 %49 (%1) put  # @37 -> @38
+                                                  # %50 %49 @38 promote-atomic -> @39
+                                                  # @39 split-cap[1/2 1/2] -> (@40 @41)
+                                                  push-stack[8 8] -> (c4 '16 '17 s5 %51 %52 %53)  # @34 -> (@42 @43 @44)
+                                                  %51 br-div-len[8]
+                                                    case 0 (%54) =>
+                                                      %54 br-uncons-len
+                                                        case 0 (%55) =>
+                                                          %0 exit  # @1
+                                                        case 1 ('18 %56 %57) =>
+                                                          %57 br-uncons-len
+                                                            case 0 (%58) =>
+                                                              %58 %56 cast-pos-val -> %61
+                                                              %52 %53 %54 cast-mem[u64] -> %62  # @44 -> @45
+                                                              %62 %61 (%1) put  # @45 -> @46
+                                                              # %62 %61 @46 promote-atomic -> @47
+                                                              # @47 split-cap[1/2 1/2] -> (@48 @49)
+                                                              (%14 %13 %26 %25 %38 %37 %50 %49) br-spawn[&1] subst[c0:=c0 c1:=c1 c2:=c2 c3:=c3 '0:='0 '1:='1 '2:='4 '3:='5 '4:='8 '5:='9 '6:='12 '7:='13]  # (@12 @22 @32 @41) @0
+                                                                case 0 (^0 %63 | @50) =>
+                                                                  (%26 %25 %14 %13 %38 %37 %62 %61) br-spawn[&1] subst[c0:=c1 c1:=c0 c2:=c2 c3:=c4 '0:='4 '1:='5 '2:='0 '3:='1 '4:='8 '5:='9 '6:='16 '7:='17]  # (@23 @13 @33 @49) @0
+                                                                    case 0 (^1 %64 | @51) =>
+                                                                      (%14 %13 %26 %25 %38 %37 %50 %49 %62 %61) call &2 subst[c0:=c0 c1:=c1 c2:=c2 c3:=c3 c4:=c4 '0:='0 '1:='1 '2:='4 '3:='5 '4:='8 '5:='9 '6:='12 '7:='13 '8:='16 '9:='17] -> (%65)  # (@0 @10 @20 @30 @40 @48) -> (@52 @53 @54 @55 @56 @57)
+                                                                      %63 thread-join -> ()  # @50 -> (@58 @59 @60 @61)
+                                                                      %64 thread-join -> ()  # @51 -> (@62 @63 @64 @65)
+                                                                      # @57 @65 join-cap -> @66
+                                                                      # %62 %61 @66 demote-atomic -> @67
+                                                                      # @67 drop-mem -> @68
+                                                                      %62 uncast-mem -> %66  # @68 -> @69
+                                                                      %66 pop-stack  # @42 @43 @69 -> @70
+                                                                      # @56 @61 join-cap -> @71
+                                                                      # %50 %49 @71 demote-atomic -> @72
+                                                                      # @72 drop-mem -> @73
+                                                                      %50 uncast-mem -> %67  # @73 -> @74
+                                                                      %67 pop-stack  # @70 @35 @74 -> @75
+                                                                      # @60 @64 join-cap -> @76
+                                                                      # @55 @76 join-cap -> @77
+                                                                      # %38 %37 @77 demote-atomic -> @78
+                                                                      # @78 drop-mem -> @79
+                                                                      %38 uncast-mem -> %68  # @79 -> @80
+                                                                      %68 pop-stack  # @75 @25 @80 -> @81
+                                                                      # @59 @62 join-cap -> @82
+                                                                      # @54 @82 join-cap -> @83
+                                                                      # %26 %25 @83 demote-atomic -> @84
+                                                                      # @84 drop-mem -> @85
+                                                                      %26 uncast-mem -> %69  # @85 -> @86
+                                                                      %69 pop-stack  # @81 @15 @86 -> @87
+                                                                      # @58 @63 join-cap -> @88
+                                                                      # @53 @88 join-cap -> @89
+                                                                      # %14 %13 @89 demote-atomic -> @90
+                                                                      # @90 drop-mem -> @91
+                                                                      %14 uncast-mem -> %70  # @91 -> @92
+                                                                      %70 pop-stack  # @87 @5 @92 -> @93
+                                                                      %65 io-emit  # @2
+                                                                      (%1) ret  # (@52 @1 @2)
+                                                                    case 1 =>
+                                                                      %0 exit  # @1
+                                                                  end-branch
+                                                                case 1 =>
+                                                                  %0 exit  # @1
+                                                              end-branch
+                                                            case 1 ('19 %59 %60) =>
+                                                              %0 exit  # @1
+                                                          end-branch
+                                                      end-branch
+                                                    case 1 =>
+                                                      %0 exit  # @1
+                                                  end-branch
+                                                case 1 ('15 %47 %48) =>
+                                                  %0 exit  # @1
+                                              end-branch
+                                          end-branch
+                                        case 1 =>
+                                          %0 exit  # @1
+                                      end-branch
+                                    case 1 ('11 %35 %36) =>
+                                      %0 exit  # @1
+                                  end-branch
+                              end-branch
+                            case 1 =>
+                              %0 exit  # @1
+                          end-branch
+                        case 1 ('7 %23 %24) =>
+                          %0 exit  # @1
+                      end-branch
+                  end-branch
+                case 1 =>
+                  %0 exit  # @1
+              end-branch
+            case 1 ('3 %11 %12) =>
+              %0 exit  # @1
+          end-branch
+      end-branch
+    case 1 =>
+      %0 exit  # @1
+  end-branch
+end-fn
+
+fn fast &1 forall[c0 c1 c2 c3 '0 '1 '2 '3 '4 '5 '6 '7] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3] %4:ptr[u64 c2 '4 '5] %5:is-one[8 '4 '5] %6:ptr[u64 c3 '6 '7] %7:is-one[8 '6 '7]) -> ()  # (@0:effect[sync] @1:atomic[u64 c0 '0 '1 1/4] @2:atomic[u64 c1 '2 '3 1/4] @3:atomic[u64 c2 '4 '5 1/4] @4:atomic[u64 c3 '6 '7 1/2]) -> (effect[sync] atomic[u64 c0 '0 '1 1/4] atomic[u64 c1 '2 '3 1/4] atomic[u64 c2 '4 '5 1/4] atomic[u64 c3 '6 '7 1/2])
+  const.u64 1 -> %8
+  const.u64 2 -> %9
+  const.u64 4000 -> %10
+  (%9) loop (%11:u64)  # (@0 @1 @2 @3 @4 @5) -> (@6:effect[sync] @7:atomic[u64 c0 '0 '1 1/4] @8:atomic[u64 c1 '2 '3 1/4] @9:atomic[u64 c2 '4 '5 1/4] @10:atomic[u64 c3 '6 '7 1/2] @11:stack-top[0 s0])
+    %4 %5 atomic-load[u64 acquire system] -> (%12)  # @9 @6
+    %12 %11 xor -> %13
+    %13 br-nz
+      case 0 (%14) =>
+        cpu-relax  # @6
+        (%11) cont-loop  # (@6 @7 @8 @9 @10 @11)
+      case 1 =>
+        %0 %1 (%8) atomic-store[u64 relaxed system]  # @7 @6
+        %2 %3 atomic-load[u64 relaxed system] -> (%15)  # @8 @6
+        %11 %15 add -> %16
+        %6 %7 (%16) atomic-store[u64 release system]  # @10 @6
+        %11 %9 add -> %17
+        %11 %10 lt -> %18
+        %18 br-nz
+          case 0 (%19) =>
+            (%17) cont-loop  # (@6 @7 @8 @9 @10 @11)
+          case 1 =>
+            () ret  # (@6 @7 @8 @9 @10)
+        end-branch
+    end-branch
+  end-loop
+end-fn
+
+fn fast &2 forall[c0 c1 c2 c3 c4 '0 '1 '2 '3 '4 '5 '6 '7 '8 '9] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:ptr[u64 c1 '2 '3] %3:is-one[8 '2 '3] %4:ptr[u64 c2 '4 '5] %5:is-one[8 '4 '5] %6:ptr[u64 c3 '6 '7] %7:is-one[8 '6 '7] %8:ptr[u64 c4 '8 '9] %9:is-one[8 '8 '9]) -> (u64)  # (@0:effect[sync] @1:atomic[u64 c0 '0 '1 1/2] @2:atomic[u64 c1 '2 '3 1/2] @3:atomic[u64 c2 '4 '5 1/2] @4:atomic[u64 c3 '6 '7 1/2] @5:atomic[u64 c4 '8 '9 1/2]) -> (effect[sync] atomic[u64 c0 '0 '1 1/2] atomic[u64 c1 '2 '3 1/2] atomic[u64 c2 '4 '5 1/2] atomic[u64 c3 '6 '7 1/2] atomic[u64 c4 '8 '9 1/2])
+  const.u64 0 -> %10
+  const.u64 2 -> %11
+  const.u64 4000 -> %12
+  %4 %5 (%11) atomic-store[u64 release system]  # @3 @0
+  (%11 %10) loop (%13:u64 %14:u64)  # (@0 @1 @2 @3 @4 @5 @6) -> (@7:effect[sync] @8:atomic[u64 c0 '0 '1 1/2] @9:atomic[u64 c1 '2 '3 1/2] @10:atomic[u64 c2 '4 '5 1/2] @11:atomic[u64 c3 '6 '7 1/2] @12:atomic[u64 c4 '8 '9 1/2] @13:stack-top[0 s0])
+    %6 %7 atomic-load[u64 acquire system] -> (%15)  # @11 @7
+    %8 %9 atomic-load[u64 acquire system] -> (%16)  # @12 @7
+    %15 %13 lt -> %17
+    %16 %13 lt -> %18
+    %17 %18 or -> %19
+    %19 br-nz
+      case 0 (%20) =>
+        cpu-relax  # @7
+        (%13 %14) cont-loop  # (@7 @8 @9 @10 @11 @12 @13)
+      case 1 =>
+        %15 %16 or -> %21
+        %21 %13 eq -> %22
+        %14 %22 add -> %23
+        %13 %12 lt -> %24
+        %24 br-nz
+          case 0 (%25) =>
+            %0 %1 (%10) atomic-store[u64 relaxed system]  # @8 @7
+            %2 %3 (%10) atomic-store[u64 relaxed system]  # @9 @7
+            %13 %11 add -> %26
+            %4 %5 (%26) atomic-store[u64 release system]  # @10 @7
+            (%26 %23) cont-loop  # (@7 @8 @9 @10 @11 @12 @13)
+          case 1 =>
+            (%23) ret  # (@7 @8 @9 @10 @11 @12)
+        end-branch
+    end-branch
+  end-loop
+end-fn

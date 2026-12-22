@@ -1,0 +1,6 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()
+  # @0 split-cap[2/4 1/2] -> (@1 @2)
+  () ret
+end-fn

@@ -1,0 +1,22 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> (u64)  # (@0:effect[sync] @1:effect[exit]) -> (effect[sync] effect[exit])
+  const.u64 8 -> %0
+  const.u64 0 -> %1
+  const.u64 1 -> %2
+  const.u64 42 -> %3
+  # pool-new $0 ro-nosync -> @3
+  () br-spawn[&1] subst[$0:=$0]  # (@3) @0
+    case 0 (^0 %4 | @4) =>
+      %4 thread-join -> ()  # @4 -> (@5)
+      # @5 pool-destroy -> @6
+      # @6 drop-imm
+      (%1) ret  # (@0 @1)
+    case 1 =>
+      %0 exit  # @1
+  end-branch
+end-fn
+
+fn fast &1 forall[$0] () -> ()  # (@0:pool-cap[$0 1 ro-nosync]) -> (pool-cap[$0 1 ro-nosync])
+  () ret  # (@0)
+end-fn

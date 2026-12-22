@@ -1,0 +1,147 @@
+lirt v1 main &0 flags []
+
+type T0 size 16 align 8 disc unit pools 1
+  arm fields (0:u8@1 8:P0[$p0; optPtr]) pads (1+7)
+end-type
+
+pack P0 pools 1 slots 1 disc niche-null[0] send sync
+  arm ()
+  arm exists[c0 '0 '1] (ptr[T0[$p0] c0 '0 '1]) zero(is-one[16 '0 '1])  # (base[c0 '0 '1] reclaim[$p0 u8@1 c0 '0 '0+1 uninit] pad[c0 '0+1 '0+8 uninit] mem[P0[$p0; optPtr] c0 '0+8 '0+16 1])
+end-pack
+
+fn fast &0 () -> (u64)
+  # pool-new $0 rw -> @1
+  const.u64 99 -> %0
+  const.u64 16 -> %1
+  const.u64 8 -> %2
+  const.u64 0 -> %3
+  %1 br-nz
+    case 0 (%4) =>
+      %4 %2 br-alloc-cell[8]
+        case 0 (c0 '0 '1 %5 %6 %7 | @2 @3) =>
+          %5 br-div-len[16]
+            case 0 (%8) =>
+              %8 br-uncons-len
+                case 0 (%9) =>
+                  %6 free-cell  # @3 @2
+                  # @1 pool-destroy -> @4
+                  # @4 drop-imm
+                  (%0) ret
+                case 1 ('2 %10 %11) =>
+                  %11 br-uncons-len
+                    case 0 (%12) =>
+                      %12 %10 cast-pos-val -> %15
+                      %6 %7 %8 cast-mem[T0[$0]] -> %16  # @2 -> @5
+                      %4 %2 br-alloc-cell[8]
+                        case 0 (c1 '4 '5 %17 %18 %19 | @6 @7) =>
+                          %17 br-div-len[16]
+                            case 0 (%20) =>
+                              %20 br-uncons-len
+                                case 0 (%21) =>
+                                  %18 free-cell  # @7 @6
+                                  %16 uncast-mem -> %24  # @5 -> @8
+                                  %24 free-cell  # @3 @8
+                                  # @1 pool-destroy -> @9
+                                  # @9 drop-imm
+                                  (%0) ret
+                                case 1 ('6 %22 %23) =>
+                                  %23 br-uncons-len
+                                    case 0 (%25) =>
+                                      %25 %22 cast-pos-val -> %28
+                                      %18 %19 %20 cast-mem[T0[$0]] -> %29  # @6 -> @10
+                                      () mk-pack[P0 0 [$0]] !0 -> (%30)  # () -> @11
+                                      %16 %15 ptr-field[T0 0 0] -> (%31 %32)
+                                      %16 %15 ptr-field[T0 0 1] -> (%33 %34)
+                                      const.u8 19 -> %35
+                                      # @5 %15 split-fields -> (@12 @13) (@14)
+                                      %31 %32 (%35) put  # @12 -> @15
+                                      %33 %34 (%30) put  # @13 -> @16 pack(@11)
+                                      %31 deposit -> %36  # @1 @15 -> @17
+                                      const.u8 8 -> %37
+                                      %36 %32 load -> (%38)  # @1
+                                      %38 %37 add -> %39
+                                      %36 %32 (%39) store  # @1
+                                      %36 %32 load -> (%40)  # @1
+                                      %40 to-word -> %41
+                                      %3 %41 add -> %42
+                                      (%16) zero(%15) mk-pack[P0 1 [$0]] !1 wits[c0:=c0 '0:='0 '1:='1] -> (%43)  # (@3 @17 @14 @16) -> @18
+                                      %29 %28 ptr-field[T0 0 0] -> (%44 %45)
+                                      %29 %28 ptr-field[T0 0 1] -> (%46 %47)
+                                      const.u8 23 -> %48
+                                      # @10 %28 split-fields -> (@19 @20) (@21)
+                                      %44 %45 (%48) put  # @19 -> @22
+                                      %46 %47 (%43) put  # @20 -> @23 pack(@18)
+                                      %44 deposit -> %49  # @1 @22 -> @24
+                                      const.u8 8 -> %50
+                                      %49 %45 load -> (%51)  # @1
+                                      %51 %50 add -> %52
+                                      %49 %45 (%52) store  # @1
+                                      %49 %45 load -> (%53)  # @1
+                                      %53 to-word -> %54
+                                      %42 %54 add -> %55
+                                      (%29) zero(%28) mk-pack[P0 1 [$0]] !2 wits[c0:=c1 '0:='4 '1:='5] -> (%56)  # (@7 @24 @21 @23) -> @25
+                                      # @1 pool-destroy -> @26
+                                      (%56 %55) loop exists[!3] wits[!3:=!2] (%57:pack-slot[P0 ($0) !3 0] %58:u64)  # (@0 @25 @26) -> (@27:stack-top[0 s0] @28:pack-cap[P0 ($0) !3] @29:pool-dead[$0])
+                                        (%57) br-open-pack[P0 [$0]] !3  # @28
+                                          case 0 ([] () () | ()) =>
+                                            # @29 drop-imm
+                                            (%58) ret
+                                          case 1 ([c2 '8 '9] (%59) (%60) | (@30 @31 @32 @33)) =>
+                                            %59 %60 ptr-field[T0 0 0] -> (%61 %62)
+                                            %59 %60 ptr-field[T0 0 1] -> (%63 %64)
+                                            %63 %64 take -> (%65)  # @33 -> @34 pack(!4 @35)
+                                            # @29 @31 redeem -> @36
+                                            # (@36 @34) (@32) %60 join-fields[T0 c2 uninit [$0]] -> @37
+                                            %59 uncast-mem -> %66  # @37 -> @38
+                                            %66 free-cell  # @30 @38
+                                            (%65 %58) cont-loop wits[!3:=!4]  # (@27 @35 @29)
+                                        end-branch
+                                      end-loop
+                                    case 1 ('7 %26 %27) =>
+                                      %18 free-cell  # @7 @6
+                                      %16 uncast-mem -> %67  # @5 -> @39
+                                      %67 free-cell  # @3 @39
+                                      # @1 pool-destroy -> @40
+                                      # @40 drop-imm
+                                      (%0) ret
+                                  end-branch
+                              end-branch
+                            case 1 =>
+                              %18 free-cell  # @7 @6
+                              %16 uncast-mem -> %68  # @5 -> @41
+                              %68 free-cell  # @3 @41
+                              # @1 pool-destroy -> @42
+                              # @42 drop-imm
+                              (%0) ret
+                          end-branch
+                        case 1 =>
+                          %16 uncast-mem -> %69  # @5 -> @43
+                          %69 free-cell  # @3 @43
+                          # @1 pool-destroy -> @44
+                          # @44 drop-imm
+                          (%0) ret
+                      end-branch
+                    case 1 ('3 %13 %14) =>
+                      %6 free-cell  # @3 @2
+                      # @1 pool-destroy -> @45
+                      # @45 drop-imm
+                      (%0) ret
+                  end-branch
+              end-branch
+            case 1 =>
+              %6 free-cell  # @3 @2
+              # @1 pool-destroy -> @46
+              # @46 drop-imm
+              (%0) ret
+          end-branch
+        case 1 =>
+          # @1 pool-destroy -> @47
+          # @47 drop-imm
+          (%0) ret
+      end-branch
+    case 1 =>
+      # @1 pool-destroy -> @48
+      # @48 drop-imm
+      (%0) ret
+  end-branch
+end-fn

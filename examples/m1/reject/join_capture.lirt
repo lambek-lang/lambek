@@ -1,0 +1,9 @@
+lirt v1 main &0 flags []
+
+fn fast &0 () -> ()  # (@0:effect[sync]) -> (effect[sync])
+  jp j0 ()  # (@2:stack-top[0 s0])
+    () ret  # (@0)
+  in
+    () ret  # (@0)
+  end-jp
+end-fn

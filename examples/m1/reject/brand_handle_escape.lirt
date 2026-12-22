@@ -1,0 +1,17 @@
+lirt v1 main &0 flags [rec]
+
+fn fast &0 exists[^0] () -> ()  # (@0:effect[sync]) -> (effect[sync] thread-handle[^0 &1 subst[~0:=~7]])
+  # brand-new ~7 -> @2
+  () br-spawn[&1] subst[~0:=~7]  # () @0
+    case 0 (^0 %0 | @3) =>
+      # @2 drop-brand
+      () ret wits[^0:=^0]  # (@0 @3)
+    case 1 =>
+      # @2 drop-brand
+      () tail-call &0  # (@0)
+  end-branch
+end-fn
+
+fn fast &1 forall[~0] () -> ()
+  () ret
+end-fn

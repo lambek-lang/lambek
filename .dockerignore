@@ -1,0 +1,9 @@
+.git
+.lake
+.agents
+.aws
+.codex
+audit
+build
+**/__pycache__
+*.pyc

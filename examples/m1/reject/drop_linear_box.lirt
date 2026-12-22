@@ -1,0 +1,10 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 0 slots 1 disc unit send sync
+  arm exists[c0 '0 '1] (ptr[u64 c0 '0 '1]) zero(is-one[8 '0 '1])  # (base[c0 '0 '1] mem[u64 c0 '0 '1 1])
+end-pack
+
+fn fast &0 forall[c0 '0 '1] () -> ()  # (@0:mem[P0[; ptr] c0 '0 '1 1]) -> (mem[P0[; ptr] c0 '0 '1 uninit])
+  # @0 drop-mem -> @2
+  () ret  # (@2)
+end-fn

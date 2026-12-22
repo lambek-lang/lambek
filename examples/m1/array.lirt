@@ -1,0 +1,133 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 0 slots 3 disc unit send sync
+  arm exists[c0 '0 '1] (ptr[u64 c0 '0 '1] len[8 '0 '1] len[8 '0 '1])  # (base[c0 '0 '1] mem[u64 c0 '0 '1 1])
+end-pack
+
+fn fast &0 () -> (u64)
+  const.u64 99 -> %0
+  const.u64 24 -> %1
+  const.u64 8 -> %2
+  const.u64 0 -> %3
+  const.u64 1 -> %4
+  const.u64 10 -> %5
+  %1 br-nz
+    case 0 (%6) =>
+      %6 %2 br-alloc-cell[8]
+        case 0 (c0 '0 '1 %7 %8 %9 | @1 @2) =>
+          %7 br-div-len[8]
+            case 0 (%10) =>
+              %8 %9 %10 cast-mem[u64] -> %11  # @1 -> @3
+              %10 br-uncons-len
+                case 0 (%12) =>
+                  %11 uncast-mem -> %15  # @3 -> @4
+                  %15 free-cell  # @2 @4
+                  (%0) ret
+                case 1 ('2 %13 %14) =>
+                  %13 one-len -> %16
+                  %11 %16 %14 ptr-split[8] -> (%17 %18)
+                  # @3 %16 %14 mem-split -> (@5 @6)
+                  %17 %13 (%3) put  # @5 -> @7
+                  %14 br-uncons-len
+                    case 0 (%19) =>
+                      # @7 drop-mem -> @8
+                      # @8 @6 join-mem -> @9
+                      %11 uncast-mem -> %22  # @9 -> @10
+                      %22 free-cell  # @2 @10
+                      (%0) ret
+                    case 1 ('3 %20 %21) =>
+                      %20 one-len -> %23
+                      %18 %23 %21 ptr-split[8] -> (%24 %25)
+                      # @6 %23 %21 mem-split -> (@11 @12)
+                      %24 %20 (%3) put  # @11 -> @13
+                      %21 br-uncons-len
+                        case 0 (%26) =>
+                          # @7 drop-mem -> @14
+                          # @13 drop-mem -> @15
+                          # @14 @15 join-mem -> @16
+                          # @16 @12 join-mem -> @17
+                          %11 uncast-mem -> %29  # @17 -> @18
+                          %29 free-cell  # @2 @18
+                          (%0) ret
+                        case 1 ('4 %27 %28) =>
+                          %27 one-len -> %30
+                          %25 %30 %28 ptr-split[8] -> (%31 %32)
+                          # @12 %30 %28 mem-split -> (@19 @20)
+                          %31 %27 (%3) put  # @19 -> @21
+                          %28 br-uncons-len
+                            case 0 (%33) =>
+                              # @7 @13 join-mem -> @22
+                              # @22 @21 join-mem -> @23
+                              # %33 @20 cast-pos-cap -> @24
+                              # @24 empty-mem-share -> @25
+                              # %33 @23 cast-pos-cap -> @26
+                              # @26 @25 join-mem -> @27
+                              (%11 %10 %10) mk-pack[P0 0] !0 wits[c0:=c0 '0:='0 '1:='1] -> (%36 %37 %38)  # (@2 @27) -> @28
+                              (%36 %37 %38) open-pack[P0] !0 exists[c1 '6 '7] -> (%39 %40 %41)  # @28 -> (@29 @30)
+                              (%3 %3) loop (%42:u64 %43:u64)  # (@0 @29 @30) -> (@31:stack-top[0 s0] @32:base[c1 '6 '7] @33:mem[u64 c1 '6 '7 1])
+                                %42 %41 br-lt
+                                  case 0 (%44) =>
+                                    %44 %41 split-idx-pos -> ('8 '9 %45 %46 %47)
+                                    %46 one-len -> %48
+                                    %48 %47 len-join -> %49
+                                    %39 %45 %49 ptr-split[8] -> (%50 %51)
+                                    %51 %48 %47 ptr-split[8] -> (%52 %53)
+                                    # @33 %45 %49 mem-split -> (@34 @35)
+                                    # @35 %48 %47 mem-split -> (@36 @37)
+                                    %42 %4 add -> %54
+                                    %54 %5 mul -> %55
+                                    %52 %46 (%55) store  # @36
+                                    # @34 @36 join-mem -> @38
+                                    # @38 @37 join-mem -> @39
+                                    (%54 %43) cont-loop  # (@31 @32 @39)
+                                  case 1 =>
+                                    (%3 %3) loop (%56:u64 %57:u64)  # (@31 @32 @33) -> (@40:stack-top[0 s0] @41:base[c1 '6 '7] @42:mem[u64 c1 '6 '7 1])
+                                      %56 %40 br-lt
+                                        case 0 (%58) =>
+                                          %58 %40 split-idx-pos -> ('10 '11 %59 %60 %61)
+                                          %60 one-len -> %62
+                                          %62 %61 len-join -> %63
+                                          %39 %59 %63 ptr-split[8] -> (%64 %65)
+                                          %65 %62 %61 ptr-split[8] -> (%66 %67)
+                                          # @42 %59 %63 mem-split -> (@43 @44)
+                                          # @44 %62 %61 mem-split -> (@45 @46)
+                                          %56 %4 add -> %68
+                                          %66 %60 load -> (%69)  # @45
+                                          %57 %69 add -> %70
+                                          # @43 @45 join-mem -> @47
+                                          # @47 @46 join-mem -> @48
+                                          (%68 %70) cont-loop  # (@40 @41 @48)
+                                        case 1 =>
+                                          # @42 drop-mem -> @49
+                                          %39 uncast-mem -> %71  # @49 -> @50
+                                          %71 free-cell  # @41 @50
+                                          (%57) ret
+                                      end-branch
+                                    end-loop
+                                end-branch
+                              end-loop
+                            case 1 ('5 %34 %35) =>
+                              # @7 drop-mem -> @51
+                              # @13 drop-mem -> @52
+                              # @21 drop-mem -> @53
+                              # @51 @52 join-mem -> @54
+                              # @54 @53 join-mem -> @55
+                              # @55 @20 join-mem -> @56
+                              %11 uncast-mem -> %72  # @56 -> @57
+                              %72 free-cell  # @2 @57
+                              (%0) ret
+                          end-branch
+                      end-branch
+                  end-branch
+              end-branch
+            case 1 =>
+              %8 free-cell  # @2 @1
+              (%0) ret
+          end-branch
+        case 1 =>
+          (%0) ret
+      end-branch
+    case 1 =>
+      (%0) ret
+  end-branch
+end-fn

@@ -1,0 +1,31 @@
+lirt v1 main &0 flags []
+
+pack P0 pools 0 slots 1 disc unit send sync
+  arm (fn-ptr[S0])
+end-pack
+sig S0 (u64) -> (u64)
+static D9 align 8 ty P0[; word] bytes "0000000000000000" relocs (fn-ptr(0 &1))
+
+fn fast &0 () -> (u64)
+  static-ptr[D9] -> ('0 '1 %0 %1)
+  const.u64 37 -> %2
+  %1 br-uncons-len
+    case 0 (%3) =>
+      (%2) ret
+    case 1 ('2 %4 %5) =>
+      # static-cap -> @1
+      %4 one-len -> %6
+      %0 %6 %5 ptr-split[8] -> (%7 %8)
+      %7 %4 load -> (%9)  # @1 pack(!0)
+      # @1 drop-imm
+      (%9) open-pack[P0] !0 -> (%10)
+      (%2) call indirect(%10) -> (%11)
+      (%11) ret
+  end-branch
+end-fn
+
+fn fast &1 (%0:u64) -> (u64)
+  const.u64 5 -> %1
+  %0 %1 add -> %2
+  (%2) ret
+end-fn

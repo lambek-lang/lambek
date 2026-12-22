@@ -1,0 +1,11 @@
+lirt v1 main &0 flags []
+
+fn fast &0 forall[c0 '0 '1] (%0:ptr[u64 c0 '0 '1] %1:is-one[8 '0 '1] %2:u64) -> ()  # (@0:mem[u64 c0 '0 '1 1]) -> (mem[u64 c0 '0 '1 1])
+  # pool-new $0 ro -> @2
+  %0 deposit -> %3  # @2 @0 -> @3
+  %3 %1 (%2) store  # @2
+  # @2 pool-destroy -> @4
+  # @4 @3 redeem -> @5
+  # @4 drop-imm
+  () ret  # (@5)
+end-fn
