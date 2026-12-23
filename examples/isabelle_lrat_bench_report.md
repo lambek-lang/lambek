@@ -1,6 +1,6 @@
 # Framed binary LRAT benchmark
 
-**Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz** · Linux x86_64 · Python 3.14.10 · HEAD `a5e82a382b` (local working tree) · up to 5 measured runs after one warmup.
+**Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz** · Linux x86_64 · Python 3.14.10 · HEAD `eb665e352a` (local working tree) · up to 5 measured runs after one warmup.
 
 The 12 valid frames contain **7,327,618 bytes**. Each checker reads the same little-endian 64-bit CNF length, ASCII DIMACS and binary LRAT from stdin.
 
@@ -8,9 +8,9 @@ The 12 valid frames contain **7,327,618 bytes**. Each checker reads the same lit
 
 | Binary | Bytes | KiB | Stripped bytes | Stripped KiB | Libraries | Safety and TCB |
 |---|---|---|---|---|---|---|
-| Native x86-64 | 37,768 | 36.88 | 35,592 | 34.76 | Static, zero libc | Ring-0 linearity, V1–V5, static PIE |
-| Native AArch64 | 32,104 | 31.35 | 29,928 | 29.23 | Static, zero libc | Ring-0 linearity, V1–V5, static PIE (size only) |
-| LLVM -O3 | 15,480 | 15.12 | 14,096 | 13.77 | Static, zero libc | Ring-0 IR, trusted LLVM and assembly runtime |
+| Native x86-64 | 32,920 | 32.15 | 30,480 | 29.77 | Static, zero libc | Ring-0 linearity, V1–V5, static PIE |
+| Native AArch64 | 26,552 | 25.93 | 24,112 | 23.55 | Static, zero libc | Ring-0 linearity, V1–V5, static PIE (size only) |
+| LLVM -O3 | 13,008 | 12.70 | 11,392 | 11.12 | Static, zero libc | Ring-0 IR, trusted LLVM and assembly runtime |
 | Pure MLton | 733,256 | 716.07 | 404,456 | 394.98 | 3 libm.so.6, libgmp.so.10, libc.so.6 | HOL lists, checked SML, GC |
 | Pure Poly/ML | 893,824 | 872.88 | 780,840 | 762.54 | 5 libgmp.so.10, libstdc++.so.6, libm.so.6, libgcc_s.so.1, libc.so.6 | HOL lists, checked SML, GC |
 | Opt MLton | 238,376 | 232.79 | 171,016 | 167.01 | 3 libm.so.6, libgmp.so.10, libc.so.6 | Checked arrays, GC, trusted mappings and linear use |
@@ -26,9 +26,9 @@ Library counts include resolved shared libraries from `ldd`, excluding the loade
 
 | Theorem | BitVec goal | CNF bytes | LRAT bytes | Independent exit 0 | Pure MLton warmup (s) | Pure Poly/ML warmup (s) |
 |---|---|---|---|---|---|---|
-| bv_hd32 | `(a b : BitVec 32) : a + b = (a ^^^ b) + ((a &&& b) <<< 1)` | 16,618 | 17,811 | 8/8 | 100.992 | 34.120 |
-| bv_mul4_comm | `(a b : BitVec 4) : a * b = b * a` | 2,931 | 14,256 | 8/8 | 25.798 | 10.606 |
-| bv_dist3 | `(a b c : BitVec 3) : a * (b + c) = a * b + a * c` | 2,871 | 17,744 | 8/8 | 35.354 | 17.629 |
+| bv_hd32 | `(a b : BitVec 32) : a + b = (a ^^^ b) + ((a &&& b) <<< 1)` | 16,618 | 17,811 | 8/8 | 61.118 | 23.134 |
+| bv_mul4_comm | `(a b : BitVec 4) : a * b = b * a` | 2,931 | 14,256 | 8/8 | 16.306 | 7.149 |
+| bv_dist3 | `(a b c : BitVec 3) : a * (b + c) = a * b + a * c` | 2,871 | 17,744 | 8/8 | 31.651 | 15.124 |
 
 Widths keep the unmodified HOL list replay tractable. Multiplication and distributivity already generate thousands of bytes at four and three bits.
 
@@ -57,48 +57,48 @@ Each cell gives **median ms / decimal MB/s / peak RSS KiB**. The aggregate divid
 
 | Checker | Completed medians | Sum ms | Corpus MB/s | Peak KiB |
 |---|---|---|---|---|
-| Native x86-64 | 12/12 | 330.448 | 22.175 | 7,708 |
-| LLVM -O3 | 12/12 | 54.286 | 134.981 | 7,704 |
+| Native x86-64 | 12/12 | 126.222 | 58.053 | 7,704 |
+| LLVM -O3 | 12/12 | 42.462 | 172.569 | 7,708 |
 | Pure MLton | 3/12 | — | — | — |
 | Pure Poly/ML | 4/12 | — | — | — |
-| Opt MLton | 12/12 | 3959.026 | 1.851 | 292,460 |
-| Opt Poly/ML | 12/12 | 1453.177 | 5.042 | 78,156 |
-| C99 clang | 12/12 | 44.438 | 164.894 | 8,620 |
-| C99 gcc | 12/12 | 46.990 | 155.939 | 8,620 |
+| Opt MLton | 12/12 | 2761.460 | 2.654 | 292,476 |
+| Opt Poly/ML | 12/12 | 1069.930 | 6.849 | 78,104 |
+| C99 clang | 12/12 | 36.334 | 201.672 | 8,620 |
+| C99 gcc | 12/12 | 38.274 | 191.452 | 8,620 |
 
 ### Lambek and C99
 
 | Instance | Native x86-64 | LLVM -O3 | C99 clang | C99 gcc |
 |---|---|---|---|---|
-| bv_hd32 | 2.078 / 16.572 / 128 | 0.544 / 63.259 / 128 | 0.750 / 45.936 / 1,708 | 0.732 / 47.040 / 1,708 |
-| bv_mul4_comm | 1.484 / 11.585 / 128 | 0.520 / 33.087 / 128 | 0.723 / 23.780 / 1,708 | 0.705 / 24.396 / 1,708 |
-| bv_dist3 | 1.732 / 11.909 / 128 | 0.590 / 34.965 / 128 | 0.764 / 26.993 / 1,708 | 0.788 / 26.165 / 1,708 |
-| PHP(6,5) | 0.819 / 6.254 / 128 | 0.389 / 13.171 / 128 | 0.580 / 8.832 / 1,580 | 0.570 / 8.982 / 1,580 |
-| PHP(7,6) | 14.956 / 2.844 / 128 | 3.916 / 10.863 / 128 | 4.347 / 9.786 / 1,708 | 4.468 / 9.520 / 1,708 |
-| Tseitin 5×5 | 1.144 / 12.109 / 128 | 0.423 / 32.763 / 128 | 0.621 / 22.291 / 1,708 | 0.591 / 23.429 / 1,708 |
-| Tseitin 6×6 | 3.028 / 14.873 / 128 | 0.756 / 59.558 / 128 | 0.861 / 52.295 / 1,708 | 0.846 / 53.258 / 1,708 |
-| Tseitin 7×7 | 44.771 / 18.216 / 1,820 | 8.018 / 101.709 / 1,872 | 6.429 / 126.850 / 3,628 | 6.697 / 121.777 / 3,628 |
-| Tseitin 7×8 | 93.173 / 19.043 / 4,092 | 16.870 / 105.176 / 4,092 | 12.879 / 137.760 / 5,548 | 13.028 / 136.193 / 5,548 |
-| MC(6) | 0.565 / 5.742 / 128 | 0.337 / 9.618 / 128 | 0.529 / 6.138 / 1,580 | 0.525 / 6.176 / 1,580 |
-| Horn(32769) | 32.034 / 27.177 / 1,948 | 4.533 / 192.048 / 1,948 | 3.419 / 254.635 / 3,372 | 3.826 / 227.557 / 3,372 |
-| Horn(131072) | 134.665 / 27.366 / 7,708 | 17.391 / 211.902 / 7,704 | 12.537 / 293.953 / 8,620 | 14.215 / 259.248 / 8,620 |
+| bv_hd32 | 0.983 / 35.050 / 128 | 0.443 / 77.803 / 128 | 0.627 / 54.930 / 1,708 | 0.613 / 56.136 / 1,708 |
+| bv_mul4_comm | 0.809 / 21.263 / 128 | 0.423 / 40.610 / 128 | 0.608 / 28.298 / 1,708 | 0.594 / 28.963 / 1,708 |
+| bv_dist3 | 0.900 / 22.904 / 128 | 0.463 / 44.499 / 128 | 0.642 / 32.119 / 1,708 | 0.626 / 32.926 / 1,708 |
+| PHP(6,5) | 0.538 / 9.514 / 128 | 0.328 / 15.585 / 128 | 0.490 / 10.441 / 1,580 | 0.485 / 10.563 / 1,580 |
+| PHP(7,6) | 1.607 / 26.464 / 128 | 0.730 / 58.272 / 128 | 0.880 / 48.314 / 1,708 | 0.875 / 48.609 / 1,708 |
+| Tseitin 5×5 | 0.710 / 19.515 / 128 | 0.367 / 37.703 / 128 | 0.535 / 25.905 / 1,708 | 0.519 / 26.664 / 1,708 |
+| Tseitin 6×6 | 1.435 / 31.382 / 128 | 0.602 / 74.826 / 128 | 0.738 / 61.007 / 1,708 | 0.718 / 62.756 / 1,708 |
+| Tseitin 7×7 | 18.393 / 44.340 / 1,820 | 6.467 / 126.108 / 1,820 | 5.547 / 147.025 / 3,628 | 5.649 / 144.364 / 3,628 |
+| Tseitin 7×8 | 38.432 / 46.166 / 4,092 | 13.871 / 127.915 / 4,092 | 11.356 / 156.240 / 5,548 | 11.589 / 153.106 / 5,548 |
+| MC(6) | 0.457 / 7.102 / 128 | 0.288 / 11.251 / 128 | 0.465 / 6.982 / 1,580 | 0.461 / 7.047 / 1,580 |
+| Horn(32769) | 12.316 / 70.686 / 1,948 | 3.744 / 232.502 / 1,948 | 3.111 / 279.848 / 3,368 | 3.410 / 255.334 / 3,372 |
+| Horn(131072) | 49.642 / 74.235 / 7,704 | 14.735 / 250.104 / 7,708 | 11.336 / 325.096 / 8,620 | 12.736 / 289.351 / 8,620 |
 
 ### Isabelle export to SML
 
 | Instance | Pure MLton | Pure Poly/ML | Opt MLton | Opt Poly/ML |
 |---|---|---|---|---|
-| bv_hd32 | >15s (O(n²) list) † | >15s (O(n²) list) † | 16.431 / 2.096 / 5,332 | 9.921 / 3.471 / 9,812 |
-| bv_mul4_comm | >15s (O(n²) list) † | 11244.164 / 0.002 / 389,944 | 8.409 / 2.045 / 3,680 | 8.176 / 2.103 / 9,220 |
-| bv_dist3 | >15s (O(n²) list) † | >15s (O(n²) list) † | 10.421 / 1.979 / 4,064 | 11.136 / 1.852 / 9,384 |
-| PHP(6,5) | 2811.446 / 0.002 / 9,228 | 1912.305 / 0.003 / 59,436 | 3.507 / 1.460 / 3,404 | 4.776 / 1.072 / 7,568 |
-| PHP(7,6) | >15s (O(n²) list) | >15s (O(n²) list) | 86.360 / 0.493 / 5,860 | 75.012 / 0.567 / 9,204 |
-| Tseitin 5×5 | 16977.559 / 0.001 / 24,424 | 7445.086 / 0.002 / 275,648 | 5.883 / 2.354 / 3,752 | 7.162 / 1.933 / 9,176 |
-| Tseitin 6×6 | >15s (O(n²) list) | >15s (O(n²) list) | 19.487 / 2.311 / 6,044 | 16.069 / 2.802 / 9,224 |
-| Tseitin 7×7 | >15s (O(n²) list) | >15s (O(n²) list) | 324.179 / 2.516 / 66,880 | 195.996 / 4.161 / 19,692 |
-| Tseitin 7×8 | >15s (O(n²) list) | >15s (O(n²) list) | 696.542 / 2.547 / 144,696 | 710.816 / 2.496 / 20,344 |
-| MC(6) | 786.669 / 0.004 / 7,116 | 524.126 / 0.006 / 20,508 | 2.381 / 1.363 / 2,772 | 3.292 / 0.986 / 6,204 |
-| Horn(32769) | >15s (O(n²) list) | >15s (O(n²) list) | 371.494 / 2.343 / 75,012 | 84.468 / 10.306 / 20,896 |
-| Horn(131072) | >15s (O(n²) list) | >15s (O(n²) list) | 2413.931 / 1.527 / 292,460 | 326.353 / 11.292 / 78,156 |
+| bv_hd32 | >15s (O(n²) list) † | >15s (O(n²) list) † | 13.812 / 2.493 / 5,344 | 8.328 / 4.135 / 9,732 |
+| bv_mul4_comm | >15s (O(n²) list) † | 8517.809 / 0.002 / 349,824 | 7.222 / 2.381 / 3,752 | 7.014 / 2.451 / 9,216 |
+| bv_dist3 | >15s (O(n²) list) † | >15s (O(n²) list) † | 8.680 / 2.376 / 4,124 | 8.284 / 2.489 / 9,076 |
+| PHP(6,5) | 2760.460 / 0.002 / 9,228 | 2588.810 / 0.002 / 71,992 | 2.948 / 1.736 / 3,444 | 4.075 / 1.256 / 7,512 |
+| PHP(7,6) | >15s (O(n²) list) | >15s (O(n²) list) | 17.185 / 2.475 / 5,816 | 14.849 / 2.864 / 9,192 |
+| Tseitin 5×5 | 36778.442 / 0.000 / 24,276 | 18104.495 / 0.001 / 396,340 | 5.668 / 2.443 / 3,752 | 6.480 / 2.137 / 9,216 |
+| Tseitin 6×6 | >15s (O(n²) list) | >15s (O(n²) list) | 16.578 / 2.716 / 6,032 | 13.842 / 3.253 / 9,220 |
+| Tseitin 7×7 | >15s (O(n²) list) | >15s (O(n²) list) | 285.525 / 2.856 / 66,808 | 169.978 / 4.798 / 19,672 |
+| Tseitin 7×8 | >15s (O(n²) list) | >15s (O(n²) list) | 654.482 / 2.711 / 144,760 | 446.939 / 3.970 / 19,920 |
+| MC(6) | 1024.127 / 0.003 / 7,164 | 515.287 / 0.006 / 20,356 | 2.122 / 1.529 / 2,824 | 2.991 / 1.085 / 6,204 |
+| Horn(32769) | >15s (O(n²) list) | >15s (O(n²) list) | 339.689 / 2.563 / 74,956 | 78.232 / 11.128 / 20,868 |
+| Horn(131072) | >15s (O(n²) list) | >15s (O(n²) list) | 1407.549 / 2.618 / 292,476 | 308.919 / 11.929 / 78,104 |
 
 For Pure SML frames of at least 16 KiB, **>15s (O(n²) list)** means the run exceeded the time limit. **OOM (HOL list)** means the SML runtime exhausted its heap processing the HOL list. † marks an earlier accepting warmup. Without †, neither outcome gives a verdict. Lean warmups and all differential tests require a completed verdict. Repeated linear list traversals can cause quadratic work or worse.
 
@@ -110,24 +110,24 @@ Each column divides the comparison time by the named Lambek time. Values above 1
 
 | Instance | Native vs Pure MLton | Native vs Pure Poly/ML | Native vs Opt MLton | Native vs Opt Poly/ML | LLVM vs C99 clang | LLVM vs C99 gcc |
 |---|---|---|---|---|---|---|
-| bv_hd32 | — | — | 7.907× | 4.774× | 1.377× | 1.345× |
-| bv_mul4_comm | — | 7575.868× | 5.665× | 5.509× | 1.391× | 1.356× |
-| bv_dist3 | — | — | 6.018× | 6.430× | 1.295× | 1.336× |
-| PHP(6,5) | 3434.670× | 2336.213× | 4.285× | 5.834× | 1.491× | 1.466× |
-| PHP(7,6) | — | — | 5.774× | 5.016× | 1.110× | 1.141× |
-| Tseitin 5×5 | 14846.701× | 6510.651× | 5.145× | 6.263× | 1.470× | 1.398× |
-| Tseitin 6×6 | — | — | 6.436× | 5.307× | 1.139× | 1.118× |
-| Tseitin 7×7 | — | — | 7.241× | 4.378× | 0.802× | 0.835× |
-| Tseitin 7×8 | — | — | 7.476× | 7.629× | 0.763× | 0.772× |
-| MC(6) | 1392.047× | 927.465× | 4.214× | 5.826× | 1.567× | 1.557× |
-| Horn(32769) | — | — | 11.597× | 2.637× | 0.754× | 0.844× |
-| Horn(131072) | — | — | 17.926× | 2.423× | 0.721× | 0.817× |
-| Corpus | — | — | 11.981× | 4.398× | 0.819× | 0.866× |
+| bv_hd32 | — | — | 14.058× | 8.477× | 1.416× | 1.386× |
+| bv_mul4_comm | — | 10532.979× | 8.930× | 8.674× | 1.435× | 1.402× |
+| bv_dist3 | — | — | 9.640× | 9.201× | 1.385× | 1.351× |
+| PHP(6,5) | 5130.737× | 4811.700× | 5.480× | 7.573× | 1.493× | 1.475× |
+| PHP(7,6) | — | — | 10.692× | 9.239× | 1.206× | 1.199× |
+| Tseitin 5×5 | 51833.256× | 25515.353× | 7.988× | 9.132× | 1.455× | 1.414× |
+| Tseitin 6×6 | — | — | 11.553× | 9.646× | 1.227× | 1.192× |
+| Tseitin 7×7 | — | — | 15.524× | 9.241× | 0.858× | 0.874× |
+| Tseitin 7×8 | — | — | 17.030× | 11.629× | 0.819× | 0.835× |
+| MC(6) | 2241.291× | 1127.700× | 4.645× | 6.545× | 1.612× | 1.597× |
+| Horn(32769) | — | — | 27.581× | 6.352× | 0.831× | 0.911× |
+| Horn(131072) | — | — | 28.354× | 6.223× | 0.769× | 0.864× |
+| Corpus | — | — | 21.878× | 8.477× | 0.856× | 0.901× |
 
 ## Findings
 
-- Native reached **22.17 MB/s** over all frames. Its speedup was 11.981× against Opt MLton and 4.398× against Opt Poly/ML.
-- LLVM reached **134.98 MB/s**. Its speedup was 0.819× against clang and 0.866× against gcc. C uses a byte mark array and a rollback trail. HOL uses generation-stamped 32-bit marks.
+- Native reached **58.05 MB/s** over all frames. Its speedup was 21.878× against Opt MLton and 8.477× against Opt Poly/ML.
+- LLVM reached **172.57 MB/s**. Its speedup was 0.856× against clang and 0.901× against gcc. C uses a byte mark array and a rollback trail. HOL uses generation-stamped 32-bit marks.
 - Horn frames account for 62.2% of bytes. Their long propagation chains and the deletion-heavy grids exercise different access patterns. Startup and I/O weigh heavily on the smallest inputs.
 
 ## Differential gate
@@ -142,6 +142,6 @@ RAT missing candidate, RAT broken chain, RAT reversed candidates, SAT bogus empt
 - Opt uses zero-copy byte slices, growable vectors and a fixed mark buffer. Poly/ML packs Word32 and Word64 into unboxed Word8Array via PackWord32Little. The checker uses the handles linearly, which makes mutation appropriate here. SML does not enforce that ownership discipline. Lambek checks it in Ring-0.
 - Python times release of a ready launcher through child exit with `perf_counter_ns`. A small static Linux launcher uses `CLONE_PARENT` so Python can call `os.wait4` on the checker without charging it Python’s pre-exec RSS. The launcher's small pre-exec footprint sets a floor for tiny images. Timing includes fork, exec, stdin from a cached regular file, and shutdown. Proof generation, compilation and the launcher’s own startup are excluded.
 - Input `Lrat.thingol` SHA-256 `c0fb0020fc69258b6491d85a67d1bee8838d82f43fdcafa8e85efe020f849fbe`.
-- Both C builds use `-std=c99 -O3 -DNDEBUG`. LLVM uses `clang -O3 -mcx16` and `ld --static -nostdlib`.
+- Both C builds use `-std=c99 -O3 -DNDEBUG`. LLVM uses `clang -O3 -mcx16` and `ld.lld --static -nostdlib`.
 - Run [the benchmark](../tests/bench_isabelle_lrat.py) from the repository root with `python3 tests/bench_isabelle_lrat.py --runs 5 --report examples/isabelle_lrat_bench_report.md`. Use `--thingol PATH` to supply a pre-exported file as in this run.
-- Linux cgroup lifetime peak 2,063.3 MiB including builds and other activity, 0 OOM events and 0 OOM kills.
+- Linux cgroup lifetime peak 5,163.2 MiB including builds and other activity, 0 OOM events and 0 OOM kills.
