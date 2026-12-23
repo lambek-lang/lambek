@@ -84,6 +84,7 @@ deriving BEq, Inhabited
 inductive SpecDecl where
   | inductiveDecl (header : GhostHeader) (ctors : List (String × List GhostTy))
   | typeAlias (header : GhostHeader) (large : Bool) (body : GhostTy)
+  | subobj (header : GhostHeader) (large : Bool) (base : GhostTy) (pred : GhostExpr) (witness : Option String)
   | quot (header : GhostHeader) (base relation : GhostTy) (equiv : QuotEquiv)
   | prop (header : GhostHeader) (params : GhostParams) (large : Bool) (body : GhostExpr)
   | func (header : GhostHeader) (params : GhostParams) (result : GhostTy) (body : GhostExpr)
@@ -134,10 +135,9 @@ inductive Cmd where
   | store (ptr idx : String) (rhs : Expr)
   | eval (e : Expr)
   | ret (es : List Expr)
-  | next (args : List Expr)
+  | next (args : List (String × Expr))
   | loop (args : List (Binding × Expr))
   | test (cond : Expr)
-  | narrow (i : Binding) (cur : Expr) (ptr : String)
   | otherwise
   | inspect (e : Expr)
   | arm (label : String) (noms : List String) (args : List Binding)
@@ -146,20 +146,39 @@ deriving BEq, Inhabited
 def Cmd.expressions : Cmd → List Expr
   | .store p i e => [.get p i, e]
   | .bind _ e | .eval e | .test e | .inspect e => [e]
-  | .ret es | .next es => es
+  | .ret es => es
+  | .next xs => xs.map Prod.snd
   | .loop xs => xs.map Prod.snd
-  | .narrow _ e p => [e, .var p]
   | _ => []
 
 def Cmd.bindings : Cmd → List Binding
   | .bind bs _ | .arm _ _ bs => bs
-  | .narrow b .. => [b]
   | .loop xs => xs.map Prod.fst
   | _ => []
 
 inductive Stmt where
   | node (cmd : Cmd) (rail : Rail) (body : List Stmt)
 deriving BEq, Inhabited
+
+/-- Preserve source indices of the two branches for annotation lookup. -/
+structure IndexMatch where
+  binder : Binding
+  hit : List Stmt
+  miss : List Stmt
+  missRail : Rail
+  hitIdx : Nat
+  missIdx : Nat
+
+def indexMatch (p : String) (arms : List Stmt) : Except String IndexMatch := do
+  let (hits, misses) := arms.zipIdx.partition fun (a, _) => a matches .node (.arm "Some" ..) ..
+  let [(.node (.arm "Some" [] [b]) sr yes, i)] := hits | throw "expected case Some(i)"
+  let [(.node (.arm "None" [] []) nr no, j)] := misses | throw "expected case None"
+  unless sr == {} && nr.cap.isEmpty && !b.2.any (· != .idx p) do throw "invalid check_index arm"
+  return ⟨b, yes, no, nr, i, j⟩
+
+def checkContinue (names : List String) (args : List (String × Expr)) : Except String Unit := do
+  if names.isEmpty then throw "continue outside loop"
+  unless args.map Prod.fst == names do throw "continue bindings must match loop header in order"
 
 abbrev Quant := List (String × String)
 abbrev Fields := List (String × Ty)

@@ -135,7 +135,7 @@ private def Source.load : Source → IO Prog
     let m ← IO.ofExcept (LambekLang.parse src (path.toString.endsWith ".lbkc"))
     IO.ofExcept (LambekLang.PSTT.Check.runtimeBoundary m)
     if checkSpec then
-      let checked ← IO.ofExcept (LambekLang.PSTT.checkModule m >>= LambekLang.PSTT.Discharger.dischargeModule)
+      let checked ← IO.ofExcept (LambekLang.PSTT.checkAndDischarge m)
       discard <| IO.ofExcept (LambekLang.PSTT.FuncVC.verifyModule m checked)
     let (p, _, _) ← IO.ofExcept (LambekLang.lower m entry opt)
     return p

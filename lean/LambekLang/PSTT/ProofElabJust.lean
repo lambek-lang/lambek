@@ -35,6 +35,9 @@ def reference (fuel : Nat) (c : Context) (e : GhostExpr) : Res CoreProofTerm := 
   | f+1 =>
     match e with
     | .var n => theoremRef c n []
+    | .field obj "prop" =>
+      let a ← infer 128 c obj
+      return prove (← subobjProp c a) (.subobjProp a)
     | .field obj side =>
       let h ← reference f c obj
       let (a, b) ← sides c "&&" (← conclusion h)
@@ -106,6 +109,15 @@ def rewrites (c : Context) (p : Term) (rules : List (Bool × GhostExpr)) :
 
 def justify (c : Context) (goal : Term) (j : Justification) : Res CoreProofTerm := do
   match j with
+  | .exact (.app (.field (.var "Exists") "intro") [a, pf]) =>
+    let .mk (.quant false t) _ [b] ← reduce c 128 goal | throw "expected Exists"
+    let v ← infer 128 c a (some (.val t))
+    let p := Term.openAt v 0 b
+    let h ← match pf with
+      | .var "decide" => pure (prove p .byDecide)
+      | .var "auto" => finish c p true
+      | _ => reference 128 c pf
+    return prove goal (.exIntro v) [h]
   | .exact (.app (.field (.var "Quotient") "sound") [e]) =>
     let (q, sub, _, a, b) ← quotEndpoints c goal
     let h ← reference 128 c e

@@ -11,13 +11,13 @@ TABLES = """package test.tables
 copy pack NzWord by unit slots 1 {
     Nz(v: NzU64)
 }
-layout OptNz align 8 size 8 by niche_zero @0 {
+layout OptNz align 8 size 8 by niche_zero at 0 {
     None = 0 {},
-    Some = 1 { val @0 : NzWord }
+    Some = 1 { val: NzWord at 0 }
 }
 layout Padded[r: Pool] align 8 size 24 {
-    wide @8 : U64,
-    narrow @0 : U8,
+    wide: U64 at 8,
+    narrow: U8 at 0,
 }
 copy pack Link[r: Pool] by unit slots 1 nosend nosync {
     Link[lo: Pos](p: Ptr@r[U64, lo..lo+8]) zero(one: IsOne[8, lo..lo+8], same: EqPos[lo..lo], lt: LtPos[lo..lo+8])
@@ -26,14 +26,14 @@ copy pack Maybe by niche_zero(0) slots 1 {
     None()
     Some(n: NzU64)
 }
-sig Reader[c: Cell, l: Pos, h: Pos](ptr: Ptr@c[U64, l..h]) -> (U64)  # m: Memory@c[Unique; U64, l..h] -> m
-extern "sysv" fn out(x: U64) -> (U64) stack 16  # io: IoWait -> io
+sig Reader[c: Cell, l: Pos, h: Pos](ptr: Ptr@c[U64, l..h]) -> U64  # m: Memory@c[Unique; U64, l..h] -> m
+extern "sysv" fn out(x: U64) -> U64 stack 16  # io: IoWait -> io
 extern "bare" fn noop() -> ()
 fn main() -> U64 { return 0 }
 """
 
 READER = """package test.reader
-sig Reader[l: Pos, h: Pos](p: Ptr@static[U64, l..h], one: IsOne[8, l..h]) -> (U64)  # rom: PoolRo@static[Imm] -> rom
+sig Reader[l: Pos, h: Pos](p: Ptr@static[U64, l..h], one: IsOne[8, l..h]) -> U64  # rom: PoolRo@static[Imm] -> rom
 static Word align 8 : U64 = bytes "2a00000000000000"
 fn read[l: Pos, h: Pos](p: Ptr@static[U64, l..h], one: IsOne[8, l..h]) -> U64 {  # rom: PoolRo@static[Imm] -> rom
     x := load(p, one)  # rom
@@ -114,15 +114,15 @@ def main():
         ir = check(work, src, native=False)
         require("pads (1+7 16+8)" in ir, "incorrect padding")
         require("sysv" in ir and "bare" in ir and "stack 16" in ir, "extern metadata")
-        src.write_text(TABLES.replace("{ return 0 }", "{\n    ## ensures false\n    return 0\n}"))
+        src.write_text(TABLES.replace("{ return 0 }", "\n    ## ensures false\n{\n    return 0\n}"))
         run(LANG, src, "--check-spec", code=1, diagnostic="postcondition")
         print("PASS rejected false contract in data module")
         example = EXAMPLE.read_text()
         for source, old, new, diagnostic in [
-            (TABLES, "wide @8", "wide @0", "overlap"),
-            (TABLES, "wide @8", "wide @4", "misaligned"),
+            (TABLES, "wide: U64 at 8", "wide: U64 at 0", "overlap"),
+            (TABLES, "wide: U64 at 8", "wide: U64 at 4", "misaligned"),
             (TABLES, "size 24", "size 25", "invalid size"),
-            (TABLES, "val @0 : NzWord", "val @0 : U64", "invalid schema"),
+            (TABLES, "val: NzWord at 0", "val: U64 at 0", "invalid schema"),
             (example, "pack OptBox by", "copy pack OptBox by", "copy pack"),
             (example, "zero(one) wits", "zero(n) wits", "invalid operands"),
             (example, "load(px, ox)  # x", "load(px, ox)  # y", "invalid operands"),

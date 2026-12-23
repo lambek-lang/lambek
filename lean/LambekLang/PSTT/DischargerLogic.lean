@@ -81,6 +81,14 @@ private def solve (fuel splits : Nat) (c : Context) (goal : Term) : Res Proof :=
     let base ← seed c
     if let some h := immediate bits base goal then return h
     match goal with
+    | .mk (.quant false .nat) _ [b] =>
+      -- Equality and order endpoints, and their successors, give a finite
+      -- set of closed candidates. Only a checked proof introduces Exists.
+      for t in (← collect #[lit 0] b) do
+        if let .mk (.lit n) (.val .nat) [] := t then
+          for v in [t, lit (n+1)] do
+            if let some h := known bits base (Term.openAt v 0 b) then
+              return prove goal (.exIntro v) [h]
     | .mk (.quant true _) .. | .mk (.prim "->") .. =>
       let x := fresh c
       let (ctx,p) ← Check.intro c goal x

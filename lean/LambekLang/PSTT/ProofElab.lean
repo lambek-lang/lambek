@@ -9,7 +9,7 @@ private def taken (m : CheckedModule) (n : String) : Bool :=
   ["Sequence", "Option", "Permutation", "Eq", "Quotient", "Type", "LargeType",
    "LargeProposition", "Inhabited", "result", "true", "false"].contains n ||
   m.enums.any (fun d => d.name == n || (d.ctors.lookup n).isSome) ||
-  m.quots.any (·.header.name == n) ||
+  m.subobjs.any (·.header.name == n) || m.quots.any (·.header.name == n) ||
   m.specs.any (·.header.name == n) || m.aliases.any (·.header.name == n) ||
   m.proofs.any (·.header.name == n)
 
@@ -174,15 +174,33 @@ def checkTheorem (m : CheckedModule) (h : Ast.GhostHeader) (args : Ast.GhostPara
   Check.expect root term statement
   return ⟨h, params, req, ens, statement, term, a.floor, a.pending, ext, root.inhabited⟩
 
-def declaration (m : CheckedModule) : Ast.SpecDecl → Res CheckedModule
+/-- A proof used as evidence in a later definition must already be closed.
+    Batch checking can keep obligations open for explicit inspection. -/
+abbrev FinalizeProof := CheckedModule → CheckedProof → Res CheckedProof
+
+def declaration (m : CheckedModule) (finalize : FinalizeProof) : Ast.SpecDecl → Res CheckedModule
   | .inductiveDecl h ctors => do
     let out ← checkEnum m h ctors
     return { out with order := out.order ++ [.enum h.name] }
   | .typeAlias h large body => do
     let t ← resolveTy (← header m h) body
     if !large && t.sortOf != .type then
-      throw "large type requires ## large alias"
+      throw "large type requires : LargeType"
     return { m with aliases := m.aliases ++ [⟨h, large, t⟩], order := m.order ++ [.alias h.name] }
+  | .subobj h large baseTy pred witness => do
+    let c ← header m h
+    let base ← resolveTy c baseTy
+    let (x, expr) ← match pred with
+      | .lam [x] b => pure (x,b)
+      | .var n => do
+        unless m.specs.any (fun d => d.header.name == n && d.params.length == 1 && d.result.isProp) do
+          throw "expected a unary predicate definition"
+        pure ("#rep", Ast.GhostExpr.app (.var n) [.var "#rep"])
+      | _ => throw "expected a unary predicate"
+    let p ← propExpr (← c.bindVar x base) expr
+    let d : SubobjDecl := ⟨h, large, base, Term.replace (.var x base) none 0 p, witness⟩
+    Check.subobject c d
+    return { m with subobjs := m.subobjs ++ [d], order := m.order ++ [.subobj h.name] }
   | .quot h base rel eq => do
     let out ← checkQuot m h base rel eq
     return { out with order := out.order ++ [.quot h.name] }
@@ -193,12 +211,13 @@ def declaration (m : CheckedModule) : Ast.SpecDecl → Res CheckedModule
     let out ← checkSpec m h ps (if large then .largeProp else .prop) none body
     return { out with order := out.order ++ [.spec h.name] }
   | .proof h ps k body => do
-    let thm ← checkTheorem m h ps k body
+    let thm ← finalize m (← checkTheorem m h ps k body)
     return { m with proofs := m.proofs ++ [thm], order := m.order ++ [.proof h.name] }
 
 end ProofElab
 
-def checkModule (m : Ast.Module) (enums : List EnumSig := []) (wordBits : Nat := 64) :
+def checkModule (m : Ast.Module) (enums : List EnumSig := []) (wordBits : Nat := 64)
+    (finalize : ProofElab.FinalizeProof := fun _ p => pure p) :
     Res CheckedModule := do
   unless wordBits == 32 || wordBits == 64 do throw "invalid word width"
   let mut out : CheckedModule := { pkg := m.pkg, wordBits }
@@ -212,7 +231,7 @@ def checkModule (m : Ast.Module) (enums : List EnumSig := []) (wordBits : Nat :=
         checkTy { globals := out } t
         unless t.sortOf == .type do throw "enum fields must be Types"
     out := { out with enums := out.enums ++ [d], order := out.order ++ [.enum d.name] }
-  for d in m.specs do out ← ProofElab.declaration out d
+  for d in m.specs do out ← ProofElab.declaration out finalize d
   if Check.lirOnly m then return out
   for fn in m.funcs do
     let checked ← Check.checkFunc { globals := out } m.funcs fn

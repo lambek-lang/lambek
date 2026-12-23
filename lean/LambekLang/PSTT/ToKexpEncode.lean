@@ -67,7 +67,7 @@ def declare (n : Name) (ty body : Expr) (thm : Bool) : Emit Unit := do
 no elaborator, environment, paths or access to the prelude generator. The
 boundary below consists of roots already exported by mf-init-base. -/
 private def imports : List Name :=
-  [`Eq, `Eq.refl, `Eq.subst, `Eq.symm, `Eq.trans, `Eq.mpr, `Eq.ndrec, `congrArg, `id,
+  [`Nonempty, `Nonempty.intro, `Prod.mk, `Eq, `Eq.refl, `Eq.subst, `Eq.symm, `Eq.trans, `Eq.mpr, `Eq.ndrec, `congrArg, `id,
    `rfl, `Or.elim, `False.elim, `absurd, `And.left, `And.right, `Iff.mp, `Iff.mpr,
    `Decidable.byCases, `instDecidableAnd, `instDecidableOr, `instDecidableNot,
    `forall_prop_decidable, `Nat.le_trans, `Nat.lt_trans, `Nat.le_succ, `Nat.not_lt_zero,
@@ -157,6 +157,9 @@ elab "psttSlice%[" ns:ident,* "]" : term => do
     let bytes := b.finish policy
     return mkApp (mkConst ``unpack) (mkStrLit (String.ofList
       (bytes.data.toList.map fun x => Char.ofNat (256 + x.toNat))))
+
+def nonemptySlice : ByteArray := psttSlice%[LambekLang.PSTT.Support.mapNonempty, LambekLang.PSTT.Support.prodNonempty]
+def subobjSlice : ByteArray := psttSlice%[Subtype, Subtype.mk, Subtype.val, Subtype.property, Subtype.eq]
 
 def propExtSlice : ByteArray := psttSlice%[propext]
 def funExtSlice : ByteArray := psttSlice%[propext, Quot, Quot.sound, LambekLang.PSTT.Support.funExt]

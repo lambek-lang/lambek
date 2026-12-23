@@ -43,12 +43,13 @@ def rewrite (c : Context) (goal rule : Term) (rev : Bool) : Res Term := do
 def extGoal (c : Context) (p : Term) : Res (Rule × Term) := do
   let (a, b) ← sides c "==" p
   match ← a.ty with
+  | .subobj .. => return (.subobjExt, eqn (← subobjVal c a) (← subobjVal c b))
   | .prop => return (.propExt, form "<->" a b)
   | .arrow t u =>
     let x := Term.mk (.bound 0) (.val t) []
     let body := eqn (.prim "app" (.val u) [a, x]) (.prim "app" (.val u) [b, x])
     return (.funExt, quant true t body)
-  | _ => throw "expected equality of propositions or functions"
+  | _ => throw "expected equality of subobjects, propositions or functions"
 
 def quotEndpoints (c : Context) (eq : Term) : Res (QuotDecl × Params × List Ty × Term × Term) := do
   let (a, b) ← sides c "==" eq
@@ -116,63 +117,5 @@ def recursion (c : Context) (goal : Term) (x : String) (ys : List String) : Res 
   let ih := Term.replace v (some (.var "#tail" t)) 0 motive
   let branch := close fields [("#ih", ih)] (Term.replace v (some next) 0 motive)
   return ⟨ctx, Term.replace v (some base) 0 motive, branch, fields.length, rule⟩
-
-def width (bits : Nat) : Ty → Nat
-  | .u8 | .i8 => 8 | .u16 | .i16 => 16 | .u32 | .i32 => 32 | .u64 | .i64 => 64
-  | .usize => bits
-  | _ => 0
-
-def wrap (bits : Nat) (t : Ty) (n : Nat) : Nat :=
-  let w := width bits t
-  if w == 0 then n else n % (2^w)
-
-/-- Closed reflection fragment. Unsupported operations do not yield evidence. -/
-def ground (bits : Nat) : Term → Option Nat
-  | .mk (.lit n) (.val t) [] => some (wrap bits t n)
-  | .mk (.ctor "true") _ [] | .mk (.prim "true") _ [] => some 1
-  | .mk (.ctor "false") _ [] | .mk (.prim "false") _ [] => some 0
-  | .mk (.ctor "succ") _ [a] => return (← ground bits a) + 1
-  | .mk (.prim op) (.val t) [a] => do
-    let x ← ground bits a
-    if op == "!" then return 1 - x
-    let u ← a.ty.toOption
-    if op == "-" && width bits u > 0 then return wrap bits t (2^width bits u - x)
-    if Ty.base op != some t then none
-    else
-      if [Ty.i8, .i16, .i32, .i64].contains u && x >= 2^(width bits u - 1) then none
-      else return wrap bits t x
-  | .mk (.prim op) (.val t) [a, b] => do
-    let x ← ground bits a
-    let y ← ground bits b
-    let u ← a.ty.toOption
-    let signed := [Ty.i8, .i16, .i32, .i64].contains u
-    let sign := if signed then 2^(width bits u - 1) else 0
-    let l := wrap bits u (x + sign)
-    let r := wrap bits u (y + sign)
-    match op with
-    | "==" | "<->" => return if x == y then 1 else 0
-    | "<" => return if l < r then 1 else 0
-    | ">" => return if l > r then 1 else 0
-    | "<=" => return if l <= r then 1 else 0
-    | ">=" => return if l >= r then 1 else 0
-    | "&&" => return min x y
-    | "||" => return max x y
-    | "->" => return if x <= y then 1 else 0
-    | "+" => return wrap bits t (x + y)
-    | "*" => return wrap bits t (x * y)
-    | "/" => if signed then none else return x / y
-    | "%" => if signed then none else return x % y
-    | "<<" => if t == .nat && y <= 1024 then return x * 2^y else none
-    | ">>" => if t == .nat && y <= 1024 then return x / 2^y else none
-    | "-" =>
-      if t == .int && y > x then none
-      else return wrap bits t (x + (if width bits t == 0 then 0 else 2^width bits t) - y)
-    | _ => none
-  | _ => none
-
-def decideGoal (c : Context) (p : Term) : Res Unit := do
-  let q ← reduce c 128 p
-  unless decidableFormula q && ground c.globals.wordBits q == some 1 do
-    throw "decide requires a true closed decidable goal"
 
 end LambekLang.PSTT.Check

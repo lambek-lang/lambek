@@ -13,8 +13,8 @@ def specialize (s : Params) (formal actual : Ty) : Res Params := do
       return s
     return (x, t) :: s
   | .seq a, .seq b | .opt a, .opt b => specialize s a b
-  | .quot n ts, .quot m us =>
-    unless n == m && ts.length == us.length do throw "quotient type mismatch"
+  | .subobj n ts _, .subobj m us _ | .quot n ts, .quot m us =>
+    unless n == m && ts.length == us.length do throw s!"argument type mismatch: expected {n}, got {m}"
     let mut r := s
     for a in ts, b in us do r ← specialize r a b
     return r
@@ -27,6 +27,7 @@ def fixedType (s : Params) : Ty → Option Ty
   | .tvar x => s.lookup x
   | .seq t => return .seq (← fixedType s t)
   | .opt t => return .opt (← fixedType s t)
+  | .subobj n ts l => return .subobj n (← ts.mapM (fixedType s)) l
   | .quot n ts => return .quot n (← ts.mapM (fixedType s))
   | .prod a b => return .prod (← fixedType s a) (← fixedType s b)
   | .arrow a b => return .arrow (← fixedType s a) (← fixedType s b)
@@ -103,6 +104,43 @@ private def patFieldVars (ps : List Pattern) : Res (List String) := do
     | .ctor n [] => xs := xs.push n
     | _ => throw "expected constructor field binder in match"
   return xs.toList
+
+private def proofName : GhostExpr → Option String
+  | .var n => some n
+  | .field a n => return (← proofName a) ++ "." ++ n
+  | _ => none
+
+private def forallTypes : Term → List Ty
+  | .mk (.quant true t) _ [b] => t :: forallTypes b
+  | _ => []
+
+private def witness (c : Context) (inferArg : GhostExpr → Option Kind → Res Term)
+    (p : Term) (pf : GhostExpr) : Res (SubobjWitness × List Term) := do
+  match pf with
+  | .var "auto" =>
+    for (x,q) in c.facts do
+      if (defEq c q p).isOk then return (.hyp x, [])
+    return (.decide, [])
+  | .var "decide" => return (.decide, [])
+  | .var x => return (.hyp x, [])
+  | .app fn args =>
+    let some n := proofName fn | throw "expected theorem name"
+    let (h, formal) ← match c.globals.proofs.find? (·.header.name == n) with
+      | some d => pure (d.header, d.params.map Prod.snd)
+      | none => do
+        let some d := Prelude.lookup n | throw s!"unknown theorem {n}"
+        pure (d.header, forallTypes d.statement)
+    let mut sub := []
+    let mut vs := #[]
+    for a in args, t in formal do
+      let v ← inferArg a ((fixedType sub t).map Kind.val)
+      sub ← specialize sub t (← v.ty)
+      vs := vs.push v
+    let hs ← (args.drop formal.length).mapM fun
+      | .var x => pure x
+      | _ => throw "expected hypothesis argument"
+    return (.lemma n (← orderedArgs h sub) hs, vs.toList)
+  | _ => throw "expected subobject witness"
 
 def infer (fuel : Nat) (c : Context) (e : GhostExpr) (hint : Option Kind := none) :
     Res Term := do
@@ -243,6 +281,18 @@ def infer (fuel : Nat) (c : Context) (e : GhostExpr) (hint : Option Kind := none
         return .mk (.quotLift qName ts resp binary) k (vFn :: inputs)
       | .app (.field (.var "Quotient") "lift") _ => throw "Quotient.lift requires a Respects theorem"
       | .app (.field (.var "Quotient") "induction") _ => throw "Quotient.induction requires a proposition motive"
+      | .app (.field (.var n) "mk") [a, pf] => do
+        let some d := c.globals.subobjs.find? (·.header.name == n) | throw s!"unknown subobject {n}"
+        let mut sub := []
+        if let some (.val (.subobj m ts _)) := hint then
+          if m == n then sub ← typeArgs c d.header ts
+        let v ← infer f c a ((fixedType sub d.base).map Kind.val)
+        sub ← specialize sub d.base (← v.ty)
+        let t := Ty.subobj n (← orderedArgs d.header sub) d.large
+        let (_, pred) ← subobjParts c t
+        let (w, args) ← witness c (infer f c · ·) (Term.openAt v 0 pred) pf
+        return .mk (.subobjMk w) (.val t) (v :: args)
+      | .field obj "val" => do subobjVal c (← infer f c obj)
       | .app (.field (.var qName) "mk") [a] => do
         if let some q := c.globals.quots.find? (·.header.name == qName) then
           let repHint := match hint with

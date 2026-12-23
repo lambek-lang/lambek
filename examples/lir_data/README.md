@@ -41,6 +41,10 @@ case label to name fresh indices. For `mk_pack`, supply existing witnesses
 in declaration order, optionally naming each formal as in `box`. An
 indirect call can also supply `wits[...]` for its signature parameters.
 
+Layout fields give byte offsets as in `x: U64 at 0`. A discriminant uses
+`by tag U8 at 0` or `by niche_zero at 0`. A signature with one result
+uses `sig UnaryU64(x: U64) -> U64`.
+
 Field capabilities follow increasing byte offset, then padding capabilities
 follow in increasing offset order. A variant places its tag capability first.
 Cases follow LIR order. For layouts that means numeric tag order, and for

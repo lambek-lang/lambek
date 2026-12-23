@@ -78,7 +78,7 @@ def main (args : List String) : IO Unit := do
   if vc.isNone then distinctPaths inputs outputs
   let mut certified := none
   if (opts.lookup "--check-spec").isSome || kexp.isSome || vc.isSome || dead.isSome then
-    let checked ← IO.ofExcept (PSTT.checkModule m >>= PSTT.Discharger.dischargeModule)
+    let checked ← IO.ofExcept (PSTT.checkAndDischarge m)
     let funcAudit ← IO.ofExcept (PSTT.FuncVC.verifyModule m checked)
     let pending := checked.proofs.countP (·.pending) + funcAudit.pending
     if kexp.isSome && importFiles.isEmpty && pending != 0 then

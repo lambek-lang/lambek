@@ -11,6 +11,7 @@ inductive Ty where
   | bool | unit | nat | int | poolMap | worldPerm | prop
   | tvar (name : String)
   | data (name : String) (params : List Ty)
+  | subobj (name : String) (params : List Ty) (large : Bool)
   | quot (name : String) (params : List Ty)
   | seq (elem : Ty) | opt (elem : Ty)
   | arrow (dom cod : Ty) | prod (left right : Ty)
@@ -18,6 +19,7 @@ deriving BEq, Inhabited
 
 /-- Only .type and .largeType are type sorts. A malformed raw former has no sort. -/
 def Ty.sort? : Ty → Option «Sort»
+  | .subobj _ _ large => some (if large then .largeType else .type)
   | .prop => some .largeType
   | .seq t | .opt t => if t.sort? == some .type then some .type else none
   | .data _ ts | .quot _ ts => if ts.all (fun t => t.sort? == some .type) then some .type else none
@@ -40,12 +42,22 @@ deriving BEq, Inhabited
 def Kind.isProp (k : Kind) := k == .val .prop || k == .large
 def Kind.formula (large : Bool) : Kind := if large then .large else .val .prop
 
+/-- The value arguments of a lemma are ordinary children of the constructor,
+    so all binder operations act on them just as they do on the representative. -/
+inductive SubobjWitness where
+  | decide
+  | hyp (name : String)
+  | lemma (name : String) (types : List Ty) (premises : List String)
+deriving BEq, Inhabited
+
 inductive Op where
   | var (name : String) | bound (index : Nat) | lit (n : Nat)
   | prim (name : String)
   | call (name : String) (types : List Ty)
   | ctor (name : String)
   | lam (ty : Ty) | quant (all : Bool) (ty : Ty)
+  | subobjMk (witness : SubobjWitness)
+  | subobjVal
   | quotMk (name : String) (types : List Ty)
   | quotLift (name : String) (types : List Ty) (respects : String) (binary : Bool)
   | matchExpr (scrutTy : Ty) (ctors : List (String × Nat))
@@ -104,6 +116,7 @@ inductive Rule where
   | listRec (x : String) (generalize : List String)
   | boolCases (term : Term) | optCases (term : Term) | listCases (term : Term)
   | enumCases (term : Term)
+  | subobjProp (term : Term) | subobjExt
   | quotInd (term : Term) | quotSound | quotExact
   | decIf (cond : Term)
   | byAutoPlaceholder | byDecide
@@ -149,6 +162,14 @@ structure QuotDecl where
   base : Ty
   rel : QuotRel
   equiv : Ast.QuotEquiv
+deriving BEq, Inhabited
+
+structure SubobjDecl where
+  header : Ast.GhostHeader
+  large : Bool
+  base : Ty
+  pred : Term -- bound 0 ranges over base, including LargeType carriers
+  witness : Option String
 deriving BEq, Inhabited
 
 structure CheckedProof where
@@ -210,6 +231,7 @@ structure EnumSig where
 inductive DeclRef where
   | enum (name : String)
   | alias (name : String)
+  | subobj (name : String)
   | quot (name : String)
   | spec (name : String)
   | proof (name : String)
@@ -219,6 +241,7 @@ structure CheckedModule where
   pkg : String := ""
   enums : List EnumSig := []
   aliases : List Alias := []
+  subobjs : List SubobjDecl := []
   quots : List QuotDecl := []
   specs : List CheckedSpec := []
   proofs : List CheckedProof := []

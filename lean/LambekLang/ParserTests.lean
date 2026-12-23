@@ -14,6 +14,25 @@ private def roundTrip (src : String) : Bool := Id.run do
     unless (parse s).toOption == some m do return false
   return true
 
+#guard roundTrip "package forms
+## def Pair[A, B]: Type := A * B
+## def HProp: LargeType := WorldPerm -> Proposition
+## def Triv: Proposition := true
+## def both: Nat -> Nat -> Nat := (x, y) => (x + y)
+## subobject Pos: Type := Nat where (n) => (n > 0) { witness positive }
+## subobject Pers: LargeType := HProp where persistent
+## theorem ok ensures Triv { show Triv by decide }
+fn f(x: U64) -> U64
+    ## ensures result == x
+{ return x }"
+#guard (parse "package forms\n## def x: Nat := 1\n\n## + 1").toOption.isNone
+#guard (parse "package forms\n## def f: Nat -> Nat := fn(x) => x").toOption.isNone
+#guard (parse "package forms\n## def x: Nat := { 1 }").toOption.isNone
+#guard (parse "package forms\nfn f() {\n    ## ensures true\n    return\n}").toOption.isNone
+#guard (parse "package forms\nfn f() { for x := 1 { continue(0) } }").toOption.isNone
+#guard (parse "package forms\nfn f() { if Some(i) := check_index(j, p) { return } }").toOption.isNone
+#guard (parse "package forms\nlayout T align 1 size 1 by tag @0 : U8 { A = 0 {} }").toOption.isNone
+
 private def signatures := "package a.b
 fn f(x: U64) -> U32 { return U32(x) }
 pub fn many(a: A) -> B, C, D { }
@@ -21,8 +40,8 @@ fn empty() { return }
 fn explicit() -> Unit { return }"
 
 #guard roundTrip signatures
-#guard roundTrip "package a.b\nfn f(x: U64) -> U64 {\n    ## ensures result == x\n    return x\n}"
-#guard roundTrip "package a\nfn f() {\n    ## ensures true\n    return\n}"
+#guard roundTrip "package a.b\nfn f(x: U64) -> U64\n    ## ensures result == x\n{\n    return x\n}"
+#guard roundTrip "package a\nfn f()\n    ## ensures true\n{\n    return\n}"
 #guard (parse signatures).toOption.any fun m =>
   m.funcs.map (·.results) == [[.u32], [.named "B", .named "C", .named "D"], [], [.unit]] &&
   (m.funcs.drop 2).all (·.result == .unit)
@@ -39,14 +58,13 @@ fn explicit() -> Unit { return }"
 
 private def examples := r#"package proof.examples
 
-## pub quotient Multiset[T] {
-##     base Sequence[T]
-##     by Permutation[T]
+## pub quotient Multiset[T] := Sequence[T] by Permutation[T] {
 ##     equivalence perm_is_equiv
 ## }
 
-## proof union_comm[T](a: Multiset[T], b: Multiset[T]) {
+## theorem union_comm[T](a: Multiset[T], b: Multiset[T])
 ##     ensures union(a, b) == union(b, a)
+## {
 ##     match a, b {
 ##         case [xs], [ys] =>
 ##             chain {
@@ -57,21 +75,24 @@ private def examples := r#"package proof.examples
 ##     }
 ## }
 
-## pub proof forest_step(xs: Sequence[U32], cur: U64) {
+## pub theorem forest_step(xs: Sequence[U32], cur: U64)
 ##     requires hv: ValidForest(xs)
 ##     requires hcur: cur.toNat < xs.len
 ##     ensures xs[cur.toNat].toNat < xs.len
+## {
 ##     show xs[cur.toNat].toNat < xs.len by hv(cur.toNat, hcur)
 ## }
 
-## proof par_sum_ok(xs: Sequence[U64]) {
+## theorem par_sum_ok(xs: Sequence[U64])
 ##     requires xs.len > 0
 ##     ensures par_sum_spec(xs) == seq_sum(xs)
+## {
 ##     extern lean "ParSumCert.par_sum_ok"
 ## }
 
-## pub proof hol[T: Inhabited](x: T) {
+## pub theorem hol[T: Inhabited](x: T)
 ##     ensures x == x
+## {
 ##     extern isabelle "HOL.refl"
 ## }
 
@@ -89,30 +110,27 @@ fn main() -> U64 { return 0 }"#
   | _ => false
 
 private def structured := "package p
-## large alias HProp := WorldPerm -> Proposition
-## pub large proposition P(f: Nat -> Proposition) {
+## def HProp: LargeType := WorldPerm -> Proposition
+## pub def P(f: Nat -> Proposition): LargeProposition :=
 ##     forall (g: Nat -> Proposition) (exists (x: Nat) g(x)) <-> !f(0) || f(1) && g(1)
-## }
-## proposition Same[T](x: T, y: T) {
+## def Same[T](x: T, y: T): Proposition :=
 ##     x == y
-## }
-## definition choose(x: Nat) -> Nat -> Nat {
-##     fn(y) => if x != 0 then x * y / 2 % 3 + (y << 2) else y >> 1
-## }
+## def choose(x: Nat): Nat -> Nat :=
+##     (y) => if x != 0 then x * y / 2 % 3 + (y << 2) else y >> 1
 ## inductive Color {
 ##     Red,
 ##     Blue(Nat)
 ## }
-## definition sum_nat(xs: Sequence[Nat]) -> Nat {
+## def sum_nat(xs: Sequence[Nat]): Nat :=
 ##     match xs {
 ##         case nil => 0
 ##         case cons(h, t) => h + sum_nat(t)
 ##     }
-## }
-## proof iter(n: Nat, x: Nat, y: Nat) {
+## theorem iter(n: Nat, x: Nat, y: Nat)
 ##     requires h1: x >= 0
 ##     requires h2: x == y
 ##     ensures n == n
+## {
 ##     induction n generalizing x, y {
 ##         case 0 => show 0 == 0 by decide
 ##         case succ(k, ih) =>
@@ -130,14 +148,16 @@ private def structured := "package p
 ##             chain { x == y by h2; <= y by auto; < y + 1 by auto }
 ##     }
 ## }
-fn demo(x: U64) -> U64 {
+fn demo(x: U64) -> U64
     ## requires hx: x < value(r, s).len
     ## ensures result == old(value(m))[x]
     ## ensures put(w)(value(m)) == value(r, s).get?(x)
+{
     for i := x { ## invariant i <= x; decreases i
-        if Some(j) := check_index(i, p) {
+        match check_index(i, p) {
+        case Some(j) =>
             return i
-        } else { ## unreachable by auto
+        case None => ## unreachable by auto
             return 0
         }
     }
@@ -168,17 +188,16 @@ private def checkFormats (src : String) : Bool := Id.run do
 
 -- Newline-terminated quantifier binders also parse cleanly.
 #guard roundTrip "package p
-## proposition AllPos(xs: Sequence[Nat]) {
+## def AllPos(xs: Sequence[Nat]): Proposition :=
 ##     forall i: Nat
-##     i < xs.len -> xs[i] >= 0
-## }"
+##     i < xs.len -> xs[i] >= 0"
 
-#guard ((lex "package p\n## proposition P() {\n##   true\n## }\nfn f() { return }" >>= rows).toOption).any fun ls =>
-  ls.map (·.topGhost) == [false, true, true, true, false, false, false]
-#guard (parse "package p\n## pub proof f() { split { } { }").toOption.isNone
-#guard (parse "package p\n## proof f() { extern other \"sym\" }").toOption.isNone
-#guard (parse "package p\n## proof f() { extern lean \"sym\"; assert true }").toOption.isNone
-#guard (parse "package p\n## alias X := { x: A | P(x) }").toOption.isNone
+#guard ((lex "package p\n## def P(): Proposition :=\n##   true\nfn f() { return }" >>= rows).toOption).any fun ls =>
+  ls.map (·.topGhost) == [false, true, true, false, false, false]
+#guard (parse "package p\n## pub theorem f() { split { } { }").toOption.isNone
+#guard (parse "package p\n## theorem f() { extern other \"sym\" }").toOption.isNone
+#guard (parse "package p\n## theorem f() { extern lean \"sym\"; assert true }").toOption.isNone
+#guard (parse "package p\n## def X: Type := { x: A | P(x) }").toOption.isNone
 #guard (parse "package p\nfn f() { return  ## unreachable by auto\n}").toOption.isNone
 -- Elided region in .lbkc strict mode is rejected.
 #guard (parse "package p\nfn f(p: Slice@c[U32]) { # m: Memory@c[Unique; U32]\n return\n}" true).toOption.isNone

@@ -111,7 +111,7 @@ private partial def ghost (e : GhostExpr) (minPrec := 0) : String :=
   | .quant all x t b =>
     wrap 0 ((if all then "forall (" else "exists (") ++ x ++ ": " ++ ghostTy t ++ ") " ++ sub b)
   | .ite c a b => wrap 0 s!"if {sub c} then {sub a} else {sub b}"
-  | .lam xs b => wrap 0 ("fn" ++ parens (join xs) ++ " => " ++ sub b)
+  | .lam xs b => wrap 0 (parens (join xs) ++ " => " ++ sub b)
   | .cases scrut arms =>
     let body := String.intercalate " " (arms.map fun (p, b) => s!"case {pat p} => {sub b}")
     wrap 0 s!"match {sub scrut} \{ {body} }"
@@ -172,7 +172,7 @@ private def headerText (kind : String) (h : GhostHeader) :=
       join (h.typeParams.map fun (x, t) => x ++ (t.map (": " ++ ·)).getD "") ++ "]")
 
 private def arguments (ps : GhostParams) :=
-  parens (join (ps.map fun (x, t) => x ++ ": " ++ ghostTy t))
+  if ps.isEmpty then "" else parens (join (ps.map fun (x, t) => x ++ ": " ++ ghostTy t))
 
 private def specText : SpecDecl → String
   | .inductiveDecl h cs =>
@@ -180,26 +180,30 @@ private def specText : SpecDecl → String
       indent 1 ++ c ++ (if fs.isEmpty then "" else parens (join (fs.map ghostTy)))
     prefixGhost ([headerText "inductive" h ++ " {"] ++ items ++ ["}"])
   | .typeAlias h large t =>
-    prefixGhost [headerText (if large then "large alias" else "alias") h ++ " := " ++ ghostTy t]
+    prefixGhost [headerText "def" h ++ (if large then ": LargeType" else ": Type") ++ " := " ++ ghostTy t]
   | .quot h base rel eq =>
     let eqLines := match eq with
       | .bundle n => [indent 1 ++ "equivalence " ++ n]
       | .laws r s t => [indent 1 ++ "reflexive " ++ r, indent 1 ++ "symmetric " ++ s, indent 1 ++ "transitive " ++ t]
-    prefixGhost ([headerText "quotient" h ++ " {",
-      indent 1 ++ "base " ++ ghostTy base,
-      indent 1 ++ "by " ++ ghostTy rel] ++ eqLines ++ ["}"])
+    prefixGhost ([headerText "quotient" h ++ " := " ++ ghostTy base ++ " by " ++ ghostTy rel ++ " {"] ++ eqLines ++ ["}"])
+  | .subobj h large base pred witness =>
+    let head := headerText "subobject" h ++ (if large then ": LargeType" else ": Type") ++
+      " := " ++ ghostTy base ++ " where " ++ ghost pred
+    prefixGhost (match witness with
+      | none => [head]
+      | some n => [head ++ " {", indent 1 ++ "witness " ++ n, "}"])
   | .prop h ps large b =>
-    prefixGhost [headerText (if large then "large proposition" else "proposition") h ++
-      arguments ps ++ " { " ++ ghost b ++ " }"]
+    prefixGhost [headerText "def" h ++ arguments ps ++
+      (if large then ": LargeProposition" else ": Proposition") ++ " := " ++ ghost b]
   | .func h ps t b =>
-    prefixGhost [headerText "definition" h ++ arguments ps ++ " -> " ++ ghostTy t ++ " { " ++ ghost b ++ " }"]
+    prefixGhost [headerText "def" h ++ arguments ps ++ ": " ++ ghostTy t ++ " := " ++ ghost b]
   | .proof h ps c b =>
     let reqs := c.requires.map fun (l, e) => indent 1 ++ "requires " ++ labelText l ++ ghost e
     let enss := c.ensures.map fun e => indent 1 ++ "ensures " ++ ghost e
     let body := match b with
       | .steps ss => proofLines 1 ss
       | .external p sym => [indent 1 ++ "extern " ++ (if p == .lean then "lean" else "isabelle") ++ " \"" ++ sym ++ "\""]
-    prefixGhost ([headerText "proof" h ++ arguments ps ++ " {"] ++ reqs ++ enss ++ body ++ ["}"])
+    prefixGhost ([headerText "theorem" h ++ arguments ps] ++ reqs ++ enss ++ ["{"] ++ body ++ ["}"])
 
 private def annotation : Annotation → String
   | .requires h e => "requires " ++ labelText h ++ ghost e
@@ -246,7 +250,7 @@ def capForm (m : Ast.Module) (owner region ioOwner : String) (c : Cmd) : Tokens 
     let used := (if owner.isEmpty then [] else [[owner]]) ++
                 (if !ioOwner.isEmpty && usesIo m rhs then [[ioOwner]] else [])
     if used.isEmpty then [] else joinComma used ++ ["->"] ++ joinComma used
-  | .bind _ e | .eval e | .test e | .narrow _ e _ =>
+  | .bind _ e | .eval e | .test e | .inspect e =>
     let used := (if !owner.isEmpty && usesMem m e then [[owner]] else []) ++
                 (if !ioOwner.isEmpty && usesIo m e then [[ioOwner]] else [])
     if used.isEmpty then [] else joinComma used ++ ["->"] ++ joinComma used
@@ -261,7 +265,7 @@ def capShortForm (m : Ast.Module) (owner ioOwner : String) (c : Cmd) : Tokens :=
     let used := (if owner.isEmpty then [] else [[owner]]) ++
                 (if !ioOwner.isEmpty && usesIo m rhs then [[ioOwner]] else [])
     joinComma used
-  | .bind _ e | .eval e | .test e | .narrow _ e _ =>
+  | .bind _ e | .eval e | .test e | .inspect e =>
     let used := (if !owner.isEmpty && usesMem m e then [[owner]] else []) ++
                 (if !ioOwner.isEmpty && usesIo m e then [[ioOwner]] else [])
     joinComma used
@@ -282,8 +286,9 @@ private def rhsType (m : Ast.Module) (env : List (String × Ty)) : Expr → Ty
 
 private def fieldsText (fs : Fields) := parens (join (fs.map fun (x,t) => typed x t))
 private def quantText (q : Quant) := brackets (q.map fun (x,t) => x ++ ": " ++ t)
+private def tupleText (xs : List String) := if xs.length == 1 then join xs else parens (join xs)
 private def sigText (s : Signature) :=
-  s.name ++ quantText s.quant ++ fieldsText s.params ++ " -> " ++ parens (join (s.results.map showTy))
+  s.name ++ quantText s.quant ++ fieldsText s.params ++ " -> " ++ tupleText (s.results.map showTy)
 
 private def tables (m : Ast.Module) : String := Id.run do
   let mut out := ""
@@ -298,13 +303,12 @@ private def tables (m : Ast.Module) : String := Id.run do
     out := out ++ "}\n"
   for d in m.layouts do
     let disc := match d.disc with
-      | ["tag",off,":",w] => s!" by tag {off} : {w}"
       | ["unit"] => ""
       | ts => " by " ++ tokens ts
     out := out ++ "\nlayout " ++ d.name ++ quantText d.pools ++ s!" align {d.align} size {d.size}" ++
       disc ++ " {\n"
     for a in d.arms do
-      let fs := a.fields.map fun (x,n,t) => s!"{x} @{n} : {showTy t}"
+      let fs := a.fields.map fun (x,n,t) => s!"{x}: {showTy t} at {n}"
       if d.disc == ["unit"] then
         for f in fs do out := out ++ indent 1 ++ f ++ ",\n"
       else
@@ -320,10 +324,9 @@ private def tables (m : Ast.Module) : String := Id.run do
   return out
 
 private def bindingText (b : Binding) := (b.2.map (typed b.1)).getD b.1
-private def tupleText (xs : List String) := if xs.length == 1 then join xs else parens (join xs)
 
 private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Nat) (region own ioOwn : String)
-    (env : List (String × Ty)) (xs : List Stmt) : String := Id.run do
+    (env : List (String × Ty)) (xs : List Stmt) (indexOwner : Option String := none) : String := Id.run do
   let mut locals := env
   let mut owner := own
   let mut out := ""
@@ -346,7 +349,7 @@ private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Na
       | .eval e@(.call "free_u32_buf" _) => do cap := r.cap; owner := ""; pure (fmt e)
       | .eval e => pure (fmt e)
       | .ret es => pure ("return" ++ if es.isEmpty then "" else " " ++ tupleText (es.map fmt))
-      | .next args => pure ("continue(" ++ join (args.map fmt) ++ ")")
+      | .next args => pure ("continue(" ++ join (args.map fun (x,e) => x ++ " := " ++ fmt e) ++ ")")
       | .loop args => do
         block := true
         let bs := args.map fun ((x, explicitTy), e) => (x, explicitTy.getD (rhsType m locals e))
@@ -354,11 +357,6 @@ private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Na
         let hdr := join ((bs.zip args).map fun ((x, t), (_, e)) =>
           (if full then typed x t else x) ++ " := " ++ fmt e)
         pure ("for " ++ hdr)
-      | .narrow (i, _) cur p => do
-        block := true
-        inner := (i, .idx p) :: locals
-        let b := if full then typed i (.idx p) else i
-        pure s!"if Some({b}) := check_index({fmt cur}, {p})"
       | .test e => do block := true; pure ("if " ++ fmt e)
       | .otherwise => do block := true; pure "else"
       | .inspect e => do block := true; pure ("match " ++ fmt e)
@@ -366,6 +364,9 @@ private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Na
         arm := true
         cap := r.cap
         subOwner := cap.getLast?.getD owner
+        let bs := match indexOwner, label, bs with
+          | some p, "Some", [(i,_)] => [(i, if full then some (Ty.idx p) else none)]
+          | _, _, _ => bs
         pure ("case " ++ label ++ brackets ns ++
           (if bs.isEmpty then "" else parens (join (bs.map bindingText))) ++ " =>")
     let pad := indent (if arm then depth-1 else depth)
@@ -375,7 +376,10 @@ private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Na
     if block && !r.spec.isEmpty then
       out := out ++ stackedSpec (depth + 1) r.spec
     if block || arm then
-      out := out ++ bodyText m full dataMode (if arm then depth else depth+1) region subOwner ioOwn inner body
+      let nextOwner := match c with
+        | .inspect (.call "check_index" [_, .var p]) => some p
+        | _ => none
+      out := out ++ bodyText m full dataMode (if arm then depth else depth+1) region subOwner ioOwn inner body nextOwner
     if block then out := out ++ pad ++ "}\n"
   return out
 
@@ -397,9 +401,10 @@ private def render (m : Ast.Module) (full : Bool) : String := Id.run do
     let args := join (f.params.map fun (x, t) => typed x t)
     out := out ++ "\n" ++ (if f.publicFn then "pub " else "") ++ "fn " ++ f.name ++
       regText ++ "(" ++ args ++ ")" ++
-      (if f.results.isEmpty then "" else " -> " ++ tupleText (f.results.map showTy)) ++ " {" ++
+      (if f.results.isEmpty then "" else " -> " ++ tupleText (f.results.map showTy)) ++
+      (if f.rail.spec.isEmpty then " {" else "") ++
       capRail (if dataMode then f.rail.cap else if full && !caps.isEmpty then caps ++ ["->"] ++ caps else caps) ++ "\n" ++
-      stackedSpec 1 f.rail.spec ++
+      (if f.rail.spec.isEmpty then "" else stackedSpec 1 f.rail.spec ++ "{\n") ++
       bodyText m full dataMode 1 c memOwn ioOwn f.params f.body ++ "}\n"
   return out
 

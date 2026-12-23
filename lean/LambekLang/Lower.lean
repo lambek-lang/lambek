@@ -102,6 +102,7 @@ deriving Inhabited
 /-- M0 has one slice owner and an optional linear IoWait blocking capability.
     Γ may contain aliases of the Cartesian slice. -/
 private structure Scope where
+  loopNames : List String := []
   vars : List (String × Value) := []
   buf : Option (Nat × Nat) := none
   owner : String := ""
@@ -420,32 +421,19 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
     unless v.ty == .u32 do throw "expected U32 store"
     discard <| access p i "" (some v.reg)
     statements tail
-  | .test _ | .narrow .. =>
+  | .test test =>
     let (other,dead) ← match tail with
       | [.node .otherwise rail b] => do pure (b,← unreachableArm rail)
       | _ => pure (tail,none)
-    let mut idx := none
-    let cond ← match c with
-      | .narrow i cur p => do
-        let v ← eval cur
-        let (_,n) ← buffer (← lookup p)
-        let d ← vr i.1
-        idx := some (i,Value.mk (.idx p) d)
-        pure (NarrowCond.brLt v.reg n d)
-      | .test (.bin "==" e (.lit 0)) => do
+    if dead.isSome then throw "unreachable requires check_index"
+    let cond ← match test with
+      | .bin "==" e (.lit 0) => do
         let v ← eval e
         unless v.ty == .u64 do throw "expected like-width integers"
-        pure (.brNz v.reg (← vr))
-      | .test e => do pure (.brSwitch (← eval e).reg 1)
-      | _ => throw "expected test"
+        pure (NarrowCond.brNz v.reg (← vr))
+      | e => do pure (.brSwitch (← eval e).reg 1)
     let fs ← takeFrames
     let s := (← get).scope
-    if let some (i,v) := idx then
-      checkBinding i v
-      let yes ← statements body
-      enter s
-      return wrap fs (fork cond yes (← statements other) dead)
-    if dead.isSome then throw "unreachable requires check_index"
     let no ← statements other
     enter s
     return wrap fs (fork cond no (← statements body))
@@ -458,7 +446,8 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
       if s.base.isSome then throw "allocation must be freed"
       return wrap (← takeFrames) { ir := .ret vals s.caps {} }
     | .next args =>
-      let vs ← args.mapM fun a => do return (← eval a).reg
+      Ast.checkContinue (← get).scope.loopNames args
+      let vs ← args.mapM fun (_, a) => do return (← eval a).reg
       let s := (← get).scope
       let loopCaps := (if s.owner.isEmpty then [] else [s.cap]) ++
                       s.base.toList.map Prod.snd ++ s.io.toList.map Prod.snd ++ [s.top]
@@ -486,7 +475,7 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
         ctx := { ctx with io := some (w,d) }
         ports := ports.push (d,.effect .io)
       let t ← cr
-      enter { ctx with top := t }
+      enter { ctx with top := t, loopNames := args.map (·.1.1) }
       let tree ← statements body
       let cs := (if s.owner.isEmpty then [] else [s.cap]) ++
                 s.base.toList.map Prod.snd ++ s.io.toList.map Prod.snd ++ [s.top]
@@ -496,6 +485,19 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
       let nested := below 0 tree
       let info : LowerLoop := { headers, bindings, spec := r.spec }
       return wrap fs { nested with ir, loops := info :: nested.loops }
+    | .inspect (.call "check_index" [cur, .var p]) =>
+      let arms ← Ast.indexMatch p body
+      let dead ← unreachableArm arms.missRail
+      let v ← eval cur
+      unless v.ty == .u64 do throw "check_index expects U64"
+      let (_,n) ← buffer (← lookup p)
+      let d ← vr arms.binder.1
+      let fs ← takeFrames
+      let s := (← get).scope
+      checkBinding arms.binder ⟨.idx p,d⟩
+      let yes ← statements arms.hit
+      enter s
+      return wrap fs (fork (.brLt v.reg n d) yes (← statements arms.miss) dead)
     | .inspect (.call "alloc_u32_buf" [n]) => allocate n body
     | _ => throw "expected Option match on alloc_u32_buf"
 
@@ -506,6 +508,7 @@ private partial def allocate (size : Ast.Expr) (arms : List Ast.Stmt) : M Tree :
   let [.node (.arm "None" [] []) nr no, .node (.arm "Some" [] [(p,none)]) sr yes] :=
     noneArms ++ someArms
     | throw "expected exactly None and Some(p)"
+  unless nr.spec.isEmpty && sr.spec.isEmpty do throw "unexpected allocation annotation"
   let [b,",",m] := sr.cap | throw "Some requires # base, mem"
   unless b != m && nr.cap.isEmpty do throw "invalid allocation capabilities"
   let n ← eval size

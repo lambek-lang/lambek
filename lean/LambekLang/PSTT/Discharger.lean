@@ -35,20 +35,24 @@ def dischargeTerm (c : Context) (term : CoreProofTerm) : Res CoreProofTerm := do
   discard <| Check.checkClosed c h
   return h
 
-/-- Rebuild the declaration prefix so lemma references inherit the new
-    audit of their dependencies. External declarations remain pending. -/
+private def finalizeProof (m : CheckedModule) (d : CheckedProof) : Res CheckedProof := do
+  let ctx : Context := { globals := m, tvars := d.header.typeParams.map Prod.fst, inhabited := d.inhabited }
+  Check.expect ctx d.term d.statement
+  if d.external.isSome then
+    let a ← Check.checkProofTerm ctx d.term d.external
+    return { d with floor := a.floor, pending := a.pending }
+  let term ← dischargeTerm ctx d.term
+  return { d with term, floor := ← Check.checkClosed ctx term, pending := false }
+
+/-- Resolve automation in source order before subsequent declarations can
+    consume the theorem as a subobject witness. -/
+def checkAndDischarge (m : Ast.Module) : Res CheckedModule :=
+  checkModule m (finalize := finalizeProof)
+
 def dischargeModule (m : CheckedModule) : Res CheckedModule := do
   let mut out := { m with proofs := [] }
   for d in m.proofs do
-    let ctx : Context := { globals := out, tvars := d.header.typeParams.map Prod.fst, inhabited := d.inhabited }
-    Check.expect ctx d.term d.statement
-    if d.external.isSome then
-      let a ← Check.checkProofTerm ctx d.term d.external
-      out := { out with proofs := out.proofs ++ [{ d with floor := a.floor, pending := a.pending }] }
-    else
-      let term ← dischargeTerm ctx d.term
-      let floor ← Check.checkClosed ctx term
-      out := { out with proofs := out.proofs ++ [{ d with term, floor, pending := false }] }
+    out := { out with proofs := out.proofs ++ [← finalizeProof out d] }
   return out
 
 open LambekProof (AExpr APred ArithVC)
@@ -109,6 +113,6 @@ def dischargeArithVC (vc : LambekProof.ArithVC) : Res CoreProofTerm :=
 
 end Discharger
 
-export Discharger (dischargeGoal dischargeTerm dischargeModule dischargeArithVC)
+export Discharger (checkAndDischarge dischargeGoal dischargeTerm dischargeModule dischargeArithVC)
 
 end LambekLang.PSTT

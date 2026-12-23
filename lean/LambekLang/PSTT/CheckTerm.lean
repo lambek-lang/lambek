@@ -205,6 +205,8 @@ def termFloor (c : Context) : Term → PolicyFloor
         match c.globals.specs.find? (fun d => d.header.name == n) with
         | some d => d.floor
         | none => .none
+      | .subobjMk (.lemma n ..) =>
+        ((c.globals.proofs.find? (·.header.name == n)).map (·.floor)).getD .none
       | .quotLift _ _ resp binary =>
         let rFloor : PolicyFloor := match c.globals.proofs.find? (fun d => d.header.name == resp) with
           | some d => d.floor
@@ -247,6 +249,86 @@ def checkQuotLift (c : Context) (qName : String) (ts : List Ty) (resp : String) 
 
 namespace Check
 
+def width (bits : Nat) : Ty → Nat
+  | .u8 | .i8 => 8 | .u16 | .i16 => 16 | .u32 | .i32 => 32 | .u64 | .i64 => 64
+  | .usize => bits
+  | _ => 0
+
+def wrap (bits : Nat) (t : Ty) (n : Nat) : Nat :=
+  let w := width bits t
+  if w == 0 then n else n % (2^w)
+
+/-- Closed reflection fragment. Unsupported operations do not yield evidence. -/
+def ground (bits : Nat) : Term → Option Nat
+  | .mk (.lit n) (.val t) [] => some (wrap bits t n)
+  | .mk (.ctor "true") _ [] | .mk (.prim "true") _ [] => some 1
+  | .mk (.ctor "false") _ [] | .mk (.prim "false") _ [] => some 0
+  | .mk (.ctor "succ") _ [a] => return (← ground bits a) + 1
+  | .mk (.prim op) (.val t) [a] => do
+    let x ← ground bits a
+    if op == "!" then return 1 - x
+    let u ← a.ty.toOption
+    if op == "-" && width bits u > 0 then return wrap bits t (2^width bits u - x)
+    if Ty.base op != some t then none
+    else
+      if [Ty.i8, .i16, .i32, .i64].contains u && x >= 2^(width bits u - 1) then none
+      else return wrap bits t x
+  | .mk (.prim op) (.val t) [a, b] => do
+    let x ← ground bits a
+    let y ← ground bits b
+    let u ← a.ty.toOption
+    let signed := [Ty.i8, .i16, .i32, .i64].contains u
+    let sign := if signed then 2^(width bits u - 1) else 0
+    let l := wrap bits u (x + sign)
+    let r := wrap bits u (y + sign)
+    match op with
+    | "==" | "<->" => return if x == y then 1 else 0
+    | "<" => return if l < r then 1 else 0
+    | ">" => return if l > r then 1 else 0
+    | "<=" => return if l <= r then 1 else 0
+    | ">=" => return if l >= r then 1 else 0
+    | "&&" => return min x y
+    | "||" => return max x y
+    | "->" => return if x <= y then 1 else 0
+    | "+" => return wrap bits t (x + y)
+    | "*" => return wrap bits t (x * y)
+    | "/" => if signed then none else return x / y
+    | "%" => if signed then none else return x % y
+    | "<<" => if t == .nat && y <= 1024 then return x * 2^y else none
+    | ">>" => if t == .nat && y <= 1024 then return x / 2^y else none
+    | "-" =>
+      if t == .int && y > x then none
+      else return wrap bits t (x + (if width bits t == 0 then 0 else 2^width bits t) - y)
+    | _ => none
+  | _ => none
+
+def decideGoal (c : Context) (p : Term) : Res Unit := do
+  let q ← reduce c 128 p
+  unless decidableFormula q && ground c.globals.wordBits q == some 1 do
+    throw "decide requires a true closed decidable goal"
+
+def checkWitness (c : Context) (p : Term) (w : SubobjWitness) (args : List Term) : Res Unit := do
+  let hyp := fun x => show Res Term from do
+    let some q := c.facts.lookup x | throw s!"unknown hypothesis {x}"
+    return q
+  match w, args with
+  | .decide, [] => decideGoal c p
+  | .hyp x, [] => defEq c (← hyp x) p
+  | .lemma n ts hs, _ =>
+    let (stmt, _, pending) ← lookupProofStmt c n ts
+    if pending then throw s!"unclosed constructor proof {n}"
+    let mut q := stmt
+    for v in args do
+      let .mk (.quant true t) _ [b] := q | throw "expected a value parameter"
+      v.require (.val t)
+      q := Term.openAt v 0 b
+    for x in hs do
+      let .mk (.prim "->") _ [a,b] := q | throw "expected an implication"
+      defEq c (← hyp x) a
+      q := b
+    defEq c q p
+  | _, _ => throw "unexpected witness arguments"
+
 mutual
 /-- Recompute every annotation, including those inside motives supplied by callers. -/
 def checkTerm (c : Context) (bound : List Ty) : Term → Res Unit
@@ -287,6 +369,12 @@ def checkTerm (c : Context) (bound : List Ty) : Term → Res Unit
       checkTy c t
       let some fields := (← constructors c t).lookup n | throw "invalid constructor"
       checkArgs es fields
+    | .subobjMk wit, a :: args =>
+      let (base, pred) ← subobjParts c (← e.ty)
+      a.require (.val base)
+      checkWitness c (Term.openAt a 0 pred) wit args
+    | .subobjVal, [a] =>
+      unless (← subobjVal c a) == e do throw "invalid subobject projection"
     | .quotMk qName ts, [rep] =>
       let (_, _, baseTy) ← quotLookup c qName ts
       rep.require (.val baseTy)
@@ -320,6 +408,18 @@ end
 def formula (c : Context) (p : Term) : Res Unit := do
   checkTerm c [] p
   p.require .large
+
+def subobject (c : Context) (d : SubobjDecl) : Res Unit := do
+  checkTy c d.base
+  checkTerm c [d.base] d.pred
+  d.pred.require .large
+  if !d.large && (d.base.sortOf != .type || d.pred.kind != .val .prop) then
+    throw "small subobject requires Type and Proposition"
+  if let some n := d.witness then
+    let some thm := c.globals.proofs.find? (·.header.name == n) | throw s!"unknown witness theorem {n}"
+    if thm.pending then throw s!"unclosed witness theorem {n}"
+    let sub ← typeArgs c thm.header (d.header.typeParams.map fun (x, _) => .tvar x)
+    defEq c (thm.statement.inst sub []) (quant false d.base d.pred)
 
 end Check
 end LambekLang.PSTT

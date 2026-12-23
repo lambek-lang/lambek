@@ -1,6 +1,8 @@
 package hello
 
-pub fn main() -> U64 {  # w: IoWait
+pub fn main() -> U64  # w: IoWait
+    ## ensures result.toNat <= 1
+{
     n := write_stdout("Hello, world! (Lambek .lbk)\n")  # w
     if n == 28 {
         return 0

@@ -15,7 +15,8 @@ BSEARCH = ROOT / "examples/bsearch/bsearch.lbk"
 ARRAY_OPS = ROOT / "examples/array_ops/array_ops.lbk"
 POLICIES = {"none": 3, "propext": 1, "constructive": 4, "std": 0}
 
-RUNTIME = """fn size(p: Slice@c[U32], n: U64) -> U64 {  # m: Memory@c[Unique; U32]
+RUNTIME = """fn size(p: Slice@c[U32], n: U64) -> U64  # m: Memory@c[Unique; U32]
+{
     return n
 }
 pub fn main() -> U64 {
@@ -27,9 +28,10 @@ CONTRACT = """    ## requires value(m).len == n.toNat
     ## ensures result.toNat == old(value(m)).len
     ## ensures value(m) == old(value(m))
 """
-AUTO = """## proof halve(i: Nat, n: Nat) {
+AUTO = """## theorem halve(i: Nat, n: Nat)
 ##     requires i < n
 ##     ensures i / 2 < n
+## {
 ##     show i / 2 < n by auto
 ## }
 """
@@ -37,102 +39,164 @@ PURE = """## inductive Color {
 ##     Red,
 ##     Blue(Nat)
 ## }
-## definition first[T](xs: Sequence[T]) -> Option[T] {
+## def first[T](xs: Sequence[T]): Option[T] :=
 ##     xs.get?(0)
-## }
-## definition countdown(n: Nat, a: Nat) -> Nat {
+## def countdown(n: Nat, a: Nat): Nat :=
 ##     match n { case 0 => a case succ(k) => countdown(k, a + 1) }
-## }
-## definition sum_nat(xs: Sequence[Nat]) -> Nat {
+## def sum_nat(xs: Sequence[Nat]): Nat :=
 ##     match xs {
 ##         case nil => 0
 ##         case cons(h, t) => h + sum_nat(t)
 ##     }
-## }
-## large proposition Uniform() {
+## def Uniform(): LargeProposition :=
 ##     forall (P: Proposition) P -> P
-## }
-## proof identity() {
+## theorem identity()
 ##     ensures Uniform()
+## {
 ##     assume Q: Proposition
 ##     assume h: Q
 ##     show Q by h
 ## }
-## proof sum_nil() {
+## theorem sum_nil()
 ##     ensures sum_nat(nil) == 0
+## {
 ##     show sum_nat(nil) == 0 by reflexivity
 ## }
-## proof color(x: Color) {
+## theorem color(x: Color)
 ##     ensures x == x
+## {
 ##     match x {
 ##         case Red => show Red == Red by reflexivity
 ##         case Blue(i) => show Blue(i) == Blue(i) by reflexivity
 ##     }
 ## }
-## proof chainTest(a: Nat, b: Nat, c: Nat) {
+## theorem chainTest(a: Nat, b: Nat, c: Nat)
 ##     requires ab: a == b
 ##     requires cb: c == b
 ##     ensures a == c
+## {
 ##     have bc: b == c by symmetry(cb)
 ##     chain { a == b by ab; == c by bc }
 ## }
-## proof seqInd[T](xs: Sequence[T], y: Nat) {
+## theorem seqInd[T](xs: Sequence[T], y: Nat)
 ##     ensures y == y
+## {
 ##     induction xs generalizing y {
 ##         case nil => show y == y by reflexivity
 ##         case cons(a, tl, ih) => show y == y by ih(y)
 ##     }
 ## }
-## proof cases(n: Nat) {
+## theorem cases(n: Nat)
 ##     ensures n <= n
+## {
 ##     if h: n == 0 { show n <= n by auto } else { show n <= n by auto }
 ## }
-## proof wrap32() {
+## theorem wrap32()
 ##     ensures U32(4294967295) + 1 == U32(0)
+## {
 ##     show U32(4294967295) + 1 == U32(0) by decide
 ## }
-## proof wrap64() {
+## theorem wrap64()
 ##     ensures U64(18446744073709551615) + 1 == U64(0)
+## {
 ##     show U64(18446744073709551615) + 1 == U64(0) by decide
 ## }
-""" + AUTO + RUNTIME.replace("    return n", CONTRACT + "    return n")
+""" + AUTO + RUNTIME.replace("{\n    return n", CONTRACT + "{\n    return n")
 
-QUOT = """## quotient Bag[T] {
-##     base Sequence[T]
-##     by Permutation[T]
+QUOT = """## quotient Bag[T] := Sequence[T] by Permutation[T] {
 ##     reflexive perm_refl
 ##     symmetric perm_symm
 ##     transitive perm_trans
 ## }
-## definition bag_len[T](b: Bag[T]) -> Nat {
-##     Quotient.lift(fn(xs) => xs.len, length_respects, b)
-## }
-## proof bag_comm[T](xs: Sequence[T], ys: Sequence[T]) {
+## def bag_len[T](b: Bag[T]): Nat :=
+##     Quotient.lift((xs) => xs.len, length_respects, b)
+## theorem bag_comm[T](xs: Sequence[T], ys: Sequence[T])
 ##     ensures Bag.mk(append(xs, ys)) == [append(ys, xs)]
+## {
 ##     show Bag.mk(append(xs, ys)) == [append(ys, xs)] by Quotient.sound(perm_append_comm(xs, ys))
 ## }
 """
 
-PROP = """## proof propEq(P: Proposition, Q: Proposition) {
+SUBOBJECT = """## def Positive(n: Nat): Proposition := n > 0
+## theorem pos_inhabited ensures exists (n: Nat) Positive(n) {
+##     show exists (n: Nat) Positive(n) by auto
+## }
+## subobject Pos: Type := Nat where (n) => n > 0 { witness pos_inhabited }
+## subobject Even: Type := Nat where (n) => n % 2 == 0
+## def one: Pos := Pos.mk(1, decide)
+## def two: Even := Even.mk(2, auto)
+## def ident[T: Inhabited](a: T): T := a
+## def back(s: Pos): Pos := ident(s)
+## theorem beta ensures one.val == 1 { show one.val == 1 by reflexivity }
+## theorem proj(s: Pos) ensures Positive(s.val) {
+##     have h: Positive(s.val) by s.prop
+##     show Positive(s.val) by h
+## }
+## theorem positive_at(n: Nat) requires h: n > 0 ensures Positive(n) {
+##     show Positive(n) by h
+## }
+## theorem with_premise(n: Nat) requires h: n > 0 ensures n > 0 {
+##     show Positive(n) by Pos.mk(n, positive_at(n, h)).prop
+## }
+## theorem seeded(s: Pos) ensures s.val > 0 { show s.val > 0 by auto }
+## theorem mono(a: Pos, b: Pos) requires h: a.val == b.val ensures a == b {
+##     show a == b by extensionality
+## }
+## theorem from_hyp(a: Nat) requires h: a > 0 ensures a == a {
+##     have b: Pos.mk(a, h).val == a by reflexivity
+##     show a == a by b
+## }
+## theorem three_positive ensures 3 > 0 { show 3 > 0 by decide }
+## def three: Pos := Pos.mk(3, three_positive())
+## theorem lower(n: Nat) ensures 0 <= n { show 0 <= n by auto }
+## subobject NN: Type := Nat where (n) => 0 <= n
+## def wrap(n: Nat): NN := NN.mk(n, Nat.zero_le(n))
+## def wrap_lemma(n: Nat): NN := NN.mk(n, lower(n))
+## subobject Single[T: Type]: Type := T where (x) => x == x
+## theorem same[T](x: T) ensures x == x { show x == x by reflexivity }
+## def singleton[T](x: T): Single[T] := Single.mk(x, same(x))
+## def HProp: LargeType := WorldPerm -> Proposition
+## def persistent(p: HProp): LargeProposition := forall (w: WorldPerm) p(w) -> p(w)
+## subobject Pers: LargeType := HProp where persistent
+## theorem pers_prop(s: Pers) ensures persistent(s.val) { show persistent(s.val) by s.prop }
+## theorem pers_auto(s: Pers) ensures persistent(s.val) { show persistent(s.val) by auto }
+## theorem pers_mono(a: Pers, b: Pers) requires h: a.val == b.val ensures a == b {
+##     show a == b by extensionality(h)
+## }
+## theorem pers_inhabited ensures exists (p: HProp) persistent(p) {
+##     show exists (p: HProp) persistent(p) by Exists.intro((w) => true, auto)
+## }
+## subobject PersistentHProp: LargeType := HProp where persistent { witness pers_inhabited }
+## subobject Big[T]: LargeType := T where (x) => forall (P: Proposition) P -> P
+## theorem big_ok(s: Big[Nat]) ensures forall (P: Proposition) P -> P {
+##     show forall (P: Proposition) P -> P by s.prop
+## }
+"""
+
+PROP = """## theorem propEq(P: Proposition, Q: Proposition)
 ##     requires h: P <-> Q
 ##     ensures P == Q
+## {
 ##     show P == Q by extensionality(h)
 ## }
 """
-FUN = """## proof funEq(f: Nat -> Nat, g: Nat -> Nat) {
+FUN = """## theorem funEq(f: Nat -> Nat, g: Nat -> Nat)
 ##     requires h: forall (i: Nat) f(i) == g(i)
 ##     ensures f == g
+## {
 ##     show f == g by extensionality(h)
 ## }
 """
-LEAN = """## proof bounded(xs: Sequence[U32], n: Nat) {
+LEAN = """## theorem bounded(xs: Sequence[U32], n: Nat)
 ##     requires xs.len < n
 ##     ensures xs.len <= n
+## {
 ##     extern lean "Bounds.bounded"
 ## }
 """
-HOL = """## proof same[T: Inhabited](x: T) {
+HOL = """## theorem same[T: Inhabited](x: T)
 ##     ensures x == x
+## {
 ##     extern isabelle "Order.same"
 ## }
 """
@@ -162,7 +226,7 @@ def require(ok, label):
 def erasure(work):
     plain = source(work, "plain", RUNTIME)
     ghost = source(work, "ghost", PURE)
-    for path in (FOREST, BSEARCH, ARRAY_OPS, plain, ghost):
+    for path in (FOREST, BSEARCH, ARRAY_OPS, ROOT / "examples/hello/hello.lbk", plain, ghost):
         require(run(LANG, path, "--check-erasure") == b"PASS\n", str(path))
         yield f"erasure {path.name}"
     named = run(LANG, FOREST, "--emit", "lirt")
@@ -184,7 +248,7 @@ def erasure(work):
                 run(LANG, path, "--check-spec", "--fmt", mode, "-o", formatted)
                 if path == ghost:
                     text = formatted.read_text()
-                    require(all(s in text for s in ("## inductive Color", "## proof seqInd", "old(")),
+                    require(all(s in text for s in ("## inductive Color", "## theorem seqInd", "old(")),
                             f"{mode} dropped ghost declarations")
             for fmt, expected in refs.items():
                 actual = run(LANG, formatted, "--check-spec", "--check-erasure", "--emit", fmt)
@@ -196,7 +260,7 @@ def erasure(work):
     require(plan.read_text().strip() and (work / "bench.lirb").read_bytes() == run(LANG, FOREST, *args),
             "entry, opt, plan and file output")
     yield "entry, opt, plan and binary file output"
-    shadow = source(work, "shadow", """## definition x() -> U64 { 0 }
+    shadow = source(work, "shadow", """## def x(): U64 := 0
 fn main() -> U64 {
     x := 1
     return x
@@ -223,7 +287,7 @@ def header(data, policy):
 
 def certificates(work):
     ordered = ("none", "propext", "constructive")
-    for name, body, policy in [("pure", PURE, "none"), ("prop", PROP, "propext"),
+    for name, body, policy in [("pure", PURE, "none"), ("subobject", SUBOBJECT, "none"), ("prop", PROP, "propext"),
                                ("fun", FUN, "constructive"), ("quot", QUOT, "constructive"),
                                ("prop_auto", PROP + AUTO, "propext"),
                                ("fun_auto", AUTO + FUN, "constructive")]:
@@ -265,11 +329,11 @@ def certificates(work):
                 yield True, f"{backend} {name} forged {lower}"
 
     # Verify --import-kexp closing an external Lean proof in both frozen kernels.
-    imp_src = source(work, "imp_provider", "## proof ext_id(n: Nat) { ensures n == n; show n == n by reflexivity }")
+    imp_src = source(work, "imp_provider", "## theorem ext_id(n: Nat) ensures n == n { show n == n by reflexivity }")
     imp_delta = work / "imp_provider.kexp"
     run(LANG, imp_src, "--emit-kexp", imp_delta)
     ext_src = source(work, "imp_consumer",
-                     '## proof closed_by_import(n: Nat) { ensures n == n; extern lean "PSTT.Sample.ext_id" }')
+                     '## theorem closed_by_import(n: Nat) ensures n == n { extern lean "PSTT.Sample.ext_id" }')
     closed_kexp = work / "imp_closed.kexp"
     run(LANG, ext_src, "--base-kexp", BASE, "--import-kexp", imp_delta, "--emit-kexp", closed_kexp)
     for backend in ("native", "llvm"):
@@ -313,7 +377,7 @@ def obligations(work):
 
 
 def contract(rail, clause, body="return"):
-    return f"fn f() {{ # {rail}\n    ## {clause}\n    {body}\n}}"
+    return f"fn f() # {rail}\n    ## {clause}\n{{\n    {body}\n}}"
 
 
 def rejection_cases():
@@ -321,23 +385,53 @@ def rejection_cases():
     auto_error = "auto could not derive the goal"
     mem = "m: Memory@c[Unique; U32]"
     post = "ensures value(m).len == 0"
-    yield "forall Prop", "## proposition bad() { forall (P: Proposition) P }", sort_error
-    yield "exists Prop", "## proposition bad() { exists (P: Proposition) P }", sort_error
+    pos = "## subobject Pos: Type := Nat where (n) => n > 0\n"
+    yield "old proof", "## proof p() { ensures true; show true by decide }", "unknown ghost declaration"
+    yield "old alias", "## alias X := Nat", "unknown ghost declaration"
+    yield "old lambda", "## def x: Nat -> Nat := fn(n) => n", "reserved for runtime"
+    yield "old continue", "fn f() { for x := 0 { continue(x) } }", "expected continue"
+    yield "old contract", "fn f() {\n ## ensures true\n return\n}", "contracts must precede"
+    yield "small base", "## subobject Bad: Type := Proposition where (p) => p", "small subobject"
+    yield "small predicate", "## subobject Bad: Type := Nat where (n) => forall (P: Proposition) P", "small subobject"
+    yield "not a predicate", "## subobject Bad: LargeType := Nat where (n) => n", sort_error
+    yield "wrong arity", "## subobject Bad: Type := Nat where (n, k) => n > k", "unary predicate"
+    yield "unknown predicate", "## subobject Bad: Type := Nat where missing", "unary predicate"
+    yield "false mk", pos + "## def bad: Pos := Pos.mk(0, auto)", "true closed"
+    yield "distinct subobjects", """## subobject First[T]: Type := T where (x) => x == x
+## subobject Other[T]: Type := T where (x) => x == x
+## def read[T](s: First[T]): T := s.val
+## def bad(s: Other[Nat]): Nat := read(s)
+""", "expected First, got Other"
+    yield "unknown hyp", pos + "## def bad: Pos := Pos.mk(1, h)", "unknown hypothesis"
+    yield "unrelated lemma", pos + "## def bad: Pos := Pos.mk(1, Nat.zero_le(1))", "definitional equality"
+    yield "invalid val", pos + "## def bad(n: Nat): Nat := n.val", "expected a subobject"
+    yield "wrong prop", pos + "## theorem bad(s: Pos) ensures s.val == 0 { show s.val == 0 by s.prop }", "definitional equality"
+    yield "invalid ext", pos + "## theorem bad(a: Pos, b: Pos) ensures a == b { show a == b by extensionality }", auto_error
+    yield "missing witness", pos.strip() + " { witness missing }", "unknown witness theorem"
+    yield "wrong witness", "## theorem w ensures true { show true by decide }\n" + pos.strip() + " { witness w }", "definitional equality"
+    yield "uninhabited", pos + "## def f[T: Inhabited](a: T): T := a\n## def g(a: Pos): Pos := f(a)", "missing nonempty witness"
+    yield "large in list", pos.replace(": Type", ": LargeType") + "## def Bad: Type := Sequence[Pos]", "non-Type argument"
+    yield "large prop arrow", "## def Bad: LargeType := Nat -> LargeProposition", "only a definition result"
+    yield "large prop parameter", "## def bad(p: LargeProposition): Proposition := p", "only a definition result"
+    for args in ["j := j, i := i", "i := i", "i := i, k := j"]:
+        yield "wrong continue " + args, f"fn f() {{ for i := 0, j := 1 {{ continue({args}) }} }}", "match loop header"
+    yield "forall Prop", "## def bad(): Proposition := forall (P: Proposition) P", sort_error
+    yield "exists Prop", "## def bad(): Proposition := exists (P: Proposition) P", sort_error
     for sort in ("LargeType", "Proposition"):
-        yield f"parameter over {sort}", f"## proposition bad[T: {sort}](x: T) {{ true }}", "only Type parameters"
+        yield f"parameter over {sort}", f"## def bad[T: {sort}](x: T): Proposition := true", "only Type parameters"
     for container in ("Option", "Sequence"):
-        yield f"{container}[Proposition]", f"## alias Bad := {container}[Proposition]", "non-Type argument"
-    yield "small type HProp", "## alias HProp := WorldPerm -> Proposition", "large type"
-    yield "LargeProposition as Proposition", """## large proposition Large() { forall (P: Proposition) P }
-## proposition small(p: Proposition) { p }
-## proposition bad() { small(Large()) }""", sort_error
-    yield "non-decreasing recursion", """## definition bad_rec(n: Nat) -> Nat {
-##     match n { case 0 => 0 case succ(k) => bad_rec(n) }
-## }""", "structurally decrease"
-    yield "LEM", "## proof bad(P: Proposition) { ensures P || !P; show P || !P by auto }", auto_error
-    yield "AC", """## proof choose[T](R: Nat -> T -> Proposition) {
+        yield f"{container}[Proposition]", f"## def Bad: Type := {container}[Proposition]", "non-Type argument"
+    yield "small type HProp", "## def HProp: Type := WorldPerm -> Proposition", "large type"
+    yield "LargeProposition as Proposition", """## def Large(): LargeProposition := forall (P: Proposition) P
+## def small(p: Proposition): Proposition := p
+## def bad(): Proposition := small(Large())""", sort_error
+    yield "non-decreasing recursion", """## def bad_rec(n: Nat): Nat :=
+##     match n { case 0 => 0 case succ(k) => bad_rec(n) }""", "structurally decrease"
+    yield "LEM", "## theorem bad(P: Proposition) ensures P || !P { show P || !P by auto }", auto_error
+    yield "AC", """## theorem choose[T](R: Nat -> T -> Proposition)
 ##     requires h: forall (i: Nat) exists (x: T) R(i)(x)
 ##     ensures exists (f: Nat -> T) forall (i: Nat) R(i)(f(i))
+## {
 ##     show exists (f: Nat -> T) forall (i: Nat) R(i)(f(i)) by auto
 ## }""", auto_error
     yield "Uninit", contract(mem.replace("Unique", "Uninit"), "requires value(m).len == 0"), "value on Uninit"
@@ -346,20 +440,20 @@ def rejection_cases():
     yield "freed", contract(mem, post, "free() # m\n    return"), "value on consumed capability"
     yield "shared atomic", contract("m: Atomic@c[1/2; U32]", "requires value(m) == 1"), "value on shared atomic"
     yield "old in precondition", contract(mem, "requires old(value(m)).len == 0"), "old outside"
-    yield "result in precondition", "fn f() -> U64 {\n    ## requires result == 0\n    return 0\n}", "result outside"
-    yield "false postcondition", "fn bad_post(x: U64) -> U64 {\n    ## ensures result == x + 1\n    return x\n}", "postcondition"
-    yield "broken decreases", "fn bad_dec(n: U64) -> U64 {\n    for i := n { ## decreases i.toNat\n        if i == 0 { return 0 }\n        continue(i)\n    }\n}", "decreases"
-    early = "## proof early() { ensures true; show true by later() }"
+    yield "result in precondition", "fn f() -> U64\n    ## requires result == 0\n{\n    return 0\n}", "result outside"
+    yield "false postcondition", "fn bad_post(x: U64) -> U64\n    ## ensures result == x + 1\n{\n    return x\n}", "postcondition"
+    yield "broken decreases", "fn bad_dec(n: U64) -> U64 {\n    for i := n { ## decreases i.toNat\n        if i == 0 { return 0 }\n        continue(i := i)\n    }\n}", "decreases"
+    early = "## theorem early() ensures true { show true by later() }"
     yield "missing lemma", early, "unknown proof later"
-    yield "forward lemma", early + "\n## proof later() { ensures true; show true by decide }", "unknown proof later"
-    yield "unbound variable", "## proposition bad() { z == 0 }", "unknown primitive z"
-    yield "ghost function at runtime", """## definition secret() -> U64 { 7 }
+    yield "forward lemma", early + "\n## theorem later() ensures true { show true by decide }", "unknown proof later"
+    yield "unbound variable", "## def bad(): Proposition := z == 0", "unknown primitive z"
+    yield "ghost function at runtime", """## def secret(): U64 := 7
 fn main() -> U64 { return secret() + 1 }""", "ghost reference"
-    yield "proof at runtime", """## proof secret() { ensures true; show true by decide }
+    yield "proof at runtime", """## theorem secret() ensures true { show true by decide }
 fn main() -> U64 { return secret() }""", "ghost reference"
-    yield "bare proof at runtime", """## proof secret() { ensures true; show true by decide }
+    yield "bare proof at runtime", """## theorem secret() ensures true { show true by decide }
 fn main() -> U64 { return secret }""", "ghost reference"
-    yield "false strict order", "## proof bad(n: Nat) { ensures n < n; show n < n by auto }", auto_error
+    yield "false strict order", "## theorem bad(n: Nat) ensures n < n { show n < n by auto }", auto_error
     yield "shift breaks bound", AUTO.replace("i / 2", "(i << 1)"), auto_error
     yield "Isabelle without Inhabited", HOL.replace(": Inhabited", ""), "Isabelle requires Inhabited"
 
@@ -384,12 +478,14 @@ def runtime_cases(work):
     for op, yes, no in [("<", "x < y", "y <= x"), ("<=", "x <= y", "y < x"),
                         (">", "y < x", "x <= y"), (">=", "y <= x", "x < y"),
                         ("==", "x == y", "x != y"), ("!=", "x != y", "x == y")]:
-        body = f"""fn yes(x: U64, y: U64) -> U64 {{
+        body = f"""fn yes(x: U64, y: U64) -> U64
     ## requires {yes}
+{{
     return 1
 }}
-fn no(x: U64, y: U64) -> U64 {{
+fn no(x: U64, y: U64) -> U64
     ## requires {no}
+{{
     return 0
 }}
 fn cmp(x: U64, y: U64) -> U64 {{
@@ -399,12 +495,12 @@ fn cmp(x: U64, y: U64) -> U64 {{
         run(LANG, source(work, "cmp", body), "--check-spec")
         yield False, f"value comparison {op} preserves both branches"
 
-    ghosts = """## alias Word := U64
+    ghosts = """## def Word: Type := U64
 ## inductive Color { Red, Blue(U64) }
-## quotient Class { base Nat; by Eq; equivalence eq_is_equiv }
-## definition secret() -> U64 { 42 }
-## proposition holds() { true }
-## proof trivial() { ensures true; show true by decide }
+## quotient Class := Nat by Eq { equivalence eq_is_equiv }
+## def secret(): U64 := 42
+## def holds(): Proposition := true
+## theorem trivial() ensures true { show true by decide }
 """
     for decl in ["fn main(x: Word) -> U64 { return x }", "fn main() -> Color { return 0 }",
                  "fn main() -> U64 {\n x: Word := 1\n return x\n}",
@@ -424,19 +520,17 @@ fn cmp(x: U64, y: U64) -> U64 {{
         ("missing else", "fn f(x: Bool) { if x { return } }", "expected return"),
         ("after return", "fn f() {\n return\n return\n}", "statement after terminator"),
         ("after loop", "fn f() {\n for x := 0 { return }\n return\n}", "statement after terminator"),
-        ("after continue", "fn f() { for x := 0 {\n continue(x)\n return\n} }", "statement after terminator"),
-        ("self call", "fn f() -> U64 {\n ## ensures false\n return f()\n}", "runtime recursion"),
+        ("after continue", "fn f() { for x := 0 {\n continue(x := x)\n return\n} }", "statement after terminator"),
+        ("self call", "fn f() -> U64\n ## ensures false\n{\n return f()\n}", "runtime recursion"),
         ("cycle", "fn f() -> U64 { return g() }\nfn g() -> U64 { return f() }", "runtime recursion"),
         ("width", "fn f(x: U8) -> U8 { return x + 1 }", "like-width"),
         ("condition width", "fn f(x: U8) { if x == 0 { return } else { return } }", "like-width"),
         ("division", "fn f() -> U64 { return 3 / 2 }", "unsupported runtime operator"),
         ("remainder", "fn f() -> U64 { return 3 % 2 }", "unsupported runtime operator"),
-        ("wrapped recursion", """## definition f(n: Nat) -> Nat {
-##   1 + (match n { case 0 => 0 case succ(k) => f(k) })
-## }""", "structurally decrease"),
-        ("nested descent", """## definition f(n: Nat) -> Nat {
-##   match n { case 0 => 0 case succ(k) => match k { case 0 => 0 case succ(j) => f(j) } }
-## }""", "structurally decrease"),
+        ("wrapped recursion", """## def f(n: Nat): Nat :=
+##   1 + (match n { case 0 => 0 case succ(k) => f(k) })""", "structurally decrease"),
+        ("nested descent", """## def f(n: Nat): Nat :=
+##   match n { case 0 => 0 case succ(k) => match k { case 0 => 0 case succ(j) => f(j) } }""", "structurally decrease"),
     ]:
         run(LANG, source(work, "invalid", body), "--check-spec", reject=error)
         yield True, label

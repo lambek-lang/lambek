@@ -68,6 +68,10 @@ def insert (db : DB) (h : Proof) : Res DB := do
 
 def seed (c : Context) : Res DB := do
   let mut db := #[]
+  for (x,t) in c.vars do
+    if t matches .subobj .. then
+      let v := Term.var x t
+      db ← insert db (prove (← reduce c 128 (← subobjProp c v)) (.subobjProp v))
   for (x,p) in c.facts do
     db ← insert db (prove (← reduce c 128 p) (.var x))
   return db

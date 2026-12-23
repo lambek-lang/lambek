@@ -31,7 +31,7 @@ private def run (src : String) : Bool := Id.run do
   return true
 
 private def exampleSrc (args p : String) :=
-  "## proof test(" ++ args ++ ") { ensures " ++ p ++ "; show " ++ p ++ " by auto }"
+  "## theorem test(" ++ args ++ ") ensures " ++ p ++ " { show " ++ p ++ " by auto }"
 
 private def ok (args p : String) := run (exampleSrc args p)
 
@@ -110,20 +110,21 @@ private def abc := "a: Nat, b: Nat, c: Nat"
 #guard ok "i: U64, k: U64" "(i / k).toNat <= i.toNat"
 #guard ok "i: U32, k: U32" "(i / k).toNat <= i.toNat"
 
-private def valid := "## proposition ValidForest(xs: Sequence[U32]) {
+private def valid := "## def ValidForest(xs: Sequence[U32]): Proposition :=
 ##     forall (i: Nat) i < xs.len -> xs[i].toNat < xs.len
-## }
 "
-#guard run (valid ++ "## proof step(xs: Sequence[U32], cur: U64) {
+#guard run (valid ++ "## theorem step(xs: Sequence[U32], cur: U64)
 ##     requires ValidForest(xs) && cur.toNat < xs.len
 ##     ensures xs[cur.toNat].toNat < xs.len
+## {
 ##     show xs[cur.toNat].toNat < xs.len by auto
 ## }")
-#guard run (valid ++ "## proof fill_forest(xs: Sequence[U32], j: Nat, v: U32) {
+#guard run (valid ++ "## theorem fill_forest(xs: Sequence[U32], j: Nat, v: U32)
 ##     requires ValidForest(xs)
 ##     requires j < xs.len
 ##     requires v.toNat < xs.len
 ##     ensures ValidForest(xs.set(j, v))
+## {
 ##     show ValidForest(xs.set(j, v)) by auto
 ## }")
 
@@ -137,29 +138,34 @@ private def valid := "## proposition ValidForest(xs: Sequence[U32]) {
 #guard ok "xs: Sequence[Nat]" "xs == append(nil, xs)"
 #guard ok "xs: Sequence[Nat]" "append(xs, nil) == xs"
 #guard ok "xs: Sequence[Nat], ys: Sequence[Nat], zs: Sequence[Nat]" "append(append(xs, ys), zs) == append(xs, append(ys, zs))"
-#guard run "## proof read[T](xs: Sequence[T], i: Nat, v: T) {
+#guard run "## theorem read[T](xs: Sequence[T], i: Nat, v: T)
 ##     requires i < xs.len
 ##     ensures xs.set(i, v).get?(i) == Some(v)
+## {
 ##     show xs.set(i, v).get?(i) == Some(v) by auto
 ## }"
-#guard run "## proof other[T](xs: Sequence[T], i: Nat, j: Nat, v: T) {
+#guard run "## theorem other[T](xs: Sequence[T], i: Nat, j: Nat, v: T)
 ##     requires i != j
 ##     ensures xs.set(i, v).get?(j) == xs.get?(j)
+## {
 ##     show xs.set(i, v).get?(j) == xs.get?(j) by auto
 ## }"
 
-#guard run "## proof bound(i: Nat, n: Nat) {
+#guard run "## theorem bound(i: Nat, n: Nat)
 ##     requires h: i < n
 ##     ensures i + 1 <= n
+## {
 ##     assert 0 <= i
 ##     show i + 1 <= n by auto
 ## }
-## proof reuse(i: Nat, n: Nat) {
+## theorem reuse(i: Nat, n: Nat)
 ##     requires h: i < n
 ##     ensures i + 1 <= n
+## {
 ##     show i + 1 <= n by bound(i, n, h)
 ## }"
-#guard run "## proof step(n: Nat) { ensures 0 <= n
+#guard run "## theorem step(n: Nat) ensures 0 <= n
+## {
 ##     induction n {
 ##         case 0 => show 0 <= 0 by auto
 ##         case succ(k, ih) => show 0 <= succ(k) by auto

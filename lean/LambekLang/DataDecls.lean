@@ -197,13 +197,10 @@ private def pack (t : Tables) (p : Ast.Pack) : Result PackDecl := do
 
 private def discSpec (ts : Tokens) : Result DiscSpec := do
   if ts == ["unit"] then return .unit
-  let kind :: off :: rest := ts | throw "invalid layout discriminant"
-  unless off.startsWith "@" do throw "expected discriminant offset"
-  let i ← number (off.drop 1).toString
-  match kind, rest with
-  | "tag", [":",w] => return .tag i (← width w)
-  | "niche_zero", [] => return .nicheZero i
-  | _, _ => throw "invalid layout discriminant"
+  match ts with
+  | ["tag", w, "at", off] => return .tag (← number off) (← width w)
+  | ["niche_zero", "at", off] => return .nicheZero (← number off)
+  | _ => throw "invalid layout discriminant"
 
 /-- Pads are the ordered complement of the occupied half-open intervals.
     A niche occupies bytes only in the empty arm. -/

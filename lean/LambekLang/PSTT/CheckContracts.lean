@@ -63,7 +63,7 @@ private partial def checkBodyBoundary (gs env : List String) (ss : List Ast.Stmt
 def runtimeBoundary (m : Ast.Module) : Res Unit := do
   let names := m.specs.flatMap fun
     | .inductiveDecl h cs => h.name :: cs.map Prod.fst
-    | .typeAlias h .. | .quot h .. | .func h .. | .prop h .. | .proof h .. => [h.name]
+    | .subobj h .. | .typeAlias h .. | .quot h .. | .func h .. | .prop h .. | .proof h .. => [h.name]
   let gs := names.removeAll (m.funcs.map (·.name))
   for f in m.funcs do
     for t in f.params.map Prod.snd ++ f.results do discard <| runtimeTy {} t
@@ -203,7 +203,8 @@ private def annotation (c : Context) (reqLabels : List String) : Ast.Annotation 
   | .requires .. | .ensures .. => throw "requires/ensures only allowed on fn header"
 
 private def scan (fuel : Nat) (c : Context) (fs : List Ast.FnDecl) (reqLabels : List String)
-    (path : List Nat) (ss : List Ast.Stmt) (caps : Caps) : Res (Array Site × Caps) := do
+    (path : List Nat) (ss : List Ast.Stmt) (caps : Caps)
+    (loopNames : List String := []) (indexArms := false) : Res (Array Site × Caps) := do
   match fuel with
   | 0 => throw "statement nesting limit"
   | f+1 =>
@@ -214,14 +215,19 @@ private def scan (fuel : Nat) (c : Context) (fs : List Ast.FnDecl) (reqLabels : 
       let here := path ++ [i]
       let mut localCtx := ctx
       let mut localCaps := live
+      let mut innerLoop := loopNames
       match cmd with
       | .bind [b] e => ctx := { ctx with vars := (← localBinding ctx fs b e) :: ctx.vars }
       | .loop args =>
+        innerLoop := args.map (·.1.1)
         for (b, e) in args do
           localCtx := { localCtx with vars := (← localBinding ctx fs b e) :: localCtx.vars }
-      | .narrow b .. => localCtx := { localCtx with vars := (b.1, .u64) :: localCtx.vars }
-      | .arm "Some" [] [(p,none)] =>
-        if let [_, ",", m] := rail.cap then
+      | .next args => Ast.checkContinue loopNames args
+      | .inspect (.call "check_index" [_, .var p]) => discard <| Ast.indexMatch p body
+      | .arm "Some" [] [(p,_)] =>
+        if indexArms then
+          localCtx := { localCtx with vars := (p, .u64) :: localCtx.vars }
+        else if let [_, ",", m] := rail.cap then
           localCaps := (m, ⟨.unique, .seq .u32, p⟩) :: live
           localCtx := { localCtx with vars := (p, .data ("Slice@" ++ p) [.u32]) :: localCtx.vars }
       | .eval (.call n _) =>
@@ -231,11 +237,13 @@ private def scan (fuel : Nat) (c : Context) (fs : List Ast.FnDecl) (reqLabels : 
       localCtx := { localCtx with snapshots := some { s with current := localCaps } }
       for ann in rail.spec do
         match cmd, ann with
+        | .arm "None" [] [], .unreachable _ => unless indexArms do throw "expected check_index arm"
         | .otherwise, .unreachable _ | .loop _, .invariant _ | .loop _, .decreases _ => pure ()
         | _, _ => throw "misplaced annotation"
         sites := sites.push (Site.mk here localCtx.vars localCaps (← annotation localCtx reqLabels ann))
       if !body.isEmpty then
-        let (nested, after) ← scan f localCtx fs reqLabels here body localCaps
+        let (nested, after) ← scan f localCtx fs reqLabels here body localCaps innerLoop
+          (cmd matches .inspect (.call "check_index" [_, .var _]))
         sites := sites ++ nested
         for (x, cap) in after do
           if cap.regime == .consumed then live := consume live [x]

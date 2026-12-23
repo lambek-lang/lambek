@@ -41,10 +41,11 @@ def checkEquality (c : Context) (goal : Term) (r : Rule) (ps : List CoreProofTer
     checkTerm c [] fn
     let (a, b) ← sides c "==" (← conclusion h)
     defEq c goal (eqn (← prim c "app" [fn, a]) (← prim c "app" [fn, b]))
-  | .propExt, [h] | .funExt, [h] =>
+  | .subobjExt, [h] | .propExt, [h] | .funExt, [h] =>
     let (rule, target) ← extGoal c goal
     expect c h target
     match r, rule with
+    | .subobjExt, .subobjExt => return {}
     | .propExt, .propExt => return { floor := .propext }
     | .funExt, .funExt => return { floor := .constructive }
     | _, _ => throw "incorrect extensionality rule"
@@ -122,6 +123,10 @@ def checkLogic (c : Context) (goal : Term) (r : Rule) (ps : List CoreProofTerm) 
 
 def checkLeaf (c : Context) (p : Term) (r : Rule) (ps : List CoreProofTerm) : Res Audit := do
   match r, ps with
+  | .subobjProp a, [] =>
+    checkTerm c [] a
+    defEq c p (← subobjProp c a)
+    return { floor := termFloor c a }
   | .var x, [] =>
     let some q := c.facts.lookup x | throw s!"unknown hypothesis {x}"
     defEq c p q

@@ -107,7 +107,7 @@ def bad_flags(work, proof_base):
     alias = work / "alias"
     alias.symlink_to(src)
     external = work / "external.lbk"
-    external.write_text('package Sample\n## proof p(n: Nat) { ensures n == n; extern lean "Sample.p" }\n')
+    external.write_text('package Sample\n## theorem p(n: Nat) ensures n == n { extern lean "Sample.p" }\n')
     vc = work / "Sample_VC.lean"
     collision = "paths must be distinct"
     for label, path, diagnostic, args in [

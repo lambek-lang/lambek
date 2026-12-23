@@ -77,6 +77,50 @@ private def quotDecl (e : Env) (q : QuotDecl) : Emit Env := do
     (bs.foldr (fun (x, dom) b => lam x dom b) (mkApp2 (one `Quot.mk) u relE)) false
   return ⟨{ globals := { g with quots := g.quots ++ [q] } }, (q.header.name, xs) :: e.extra, none⟩
 
+/-- The standalone linker and Lean VC printer share these exact declarations.
+    A witness gives elimination into Nonempty, never a choice of representative. -/
+structure SubobjDefs where
+  xs : List E
+  body : E
+  mkType : E
+  mkBody : E
+  nonempty : Option (E × E)
+
+def subobjDefs (e : Env) (d : SubobjDecl) : Res SubobjDefs := do
+  let ctx ← root e.ctx.globals d.header
+  Check.subobject ctx d
+  let inner := { e with ctx }
+  let u := ty inner d.base
+  let p ← term inner d.pred
+  let pred := mkLambda .anonymous .default u p
+  let xs := usedCarriers [u,pred]
+  let args := (xs ++ (parameters d.header).map Prod.fst).toArray
+  let name := declName e d.header.name
+  let t := mkAppN (c name) args
+  let mkType := mkForall .anonymous .default u (arr p t)
+  let mut nonempty := none
+  if let some n := d.witness then
+    let ts := d.header.typeParams.map fun (x, _) => Ty.tvar x
+    let h ← proofRefExpr inner n ts
+    let goal := mkApp (one `Nonempty) t
+    let pair := mkApp2 (mkAppN (c (name.str "mk")) args) (mkBVar 1) (mkBVar 0)
+    let k := mkLambda .anonymous .default u (mkLambda .anonymous .default p
+      (mkApp2 (one `Nonempty.intro) t pair))
+    nonempty := some (goal, mkApp5 (one `Exists.elim) u pred goal h k)
+  return ⟨xs, mkApp2 (one `Subtype) u pred, mkType, mkApp2 (one `Subtype.mk) u pred, nonempty⟩
+
+private def subobjDecl (e : Env) (d : SubobjDecl) : Emit Env := do
+  let defs ← subobjDefs e d
+  let name := declName e d.header.name
+  let bs := types defs.xs ++ parameters d.header
+  let bind := fun body => bs.foldr (fun (x,u) b => lam x u b) body
+  declare name (bindType bs (mkSort Level.one)) (bind defs.body) false
+  declare (name.str "mk") (bindType bs defs.mkType) (bind defs.mkBody) false
+  if let some (t,v) := defs.nonempty then
+    declare (name.str "nonempty") (bindType bs t) (bind v) true
+  let g := e.ctx.globals
+  return ⟨{ globals := { g with subobjs := g.subobjs ++ [d] } }, (d.header.name,defs.xs) :: e.extra, none⟩
+
 def specExpr (e : Env) (d : CheckedSpec) : Res E := do
   let g := e.ctx.globals
   match d.kind, d.result with
@@ -127,13 +171,14 @@ private def proofDecl (e : Env) (d : CheckedProof) (importedSyms : List String) 
 private def build (m : CheckedModule) (importedSyms : List String := []) : Emit PolicyFloor := do
   unless m.wordBits == 32 || m.wordBits == 64 do throw "invalid word width"
   let names := m.enums.map (·.name) ++ m.aliases.map (·.header.name) ++
-    m.quots.map (·.header.name) ++ m.specs.map (·.header.name) ++ m.proofs.map (·.header.name)
+    m.subobjs.map (·.header.name) ++ m.quots.map (·.header.name) ++ m.specs.map (·.header.name) ++ m.proofs.map (·.header.name)
   if names.eraseDups.length != names.length then throw "duplicate declaration"
   let mut e : Env := ⟨{ globals := { pkg := m.pkg, wordBits := m.wordBits } }, [], none⟩
   let mut policy := PolicyFloor.none
   let baseOrder :=
     m.enums.map (fun d => DeclRef.enum d.name) ++
     m.aliases.map (fun d => DeclRef.alias d.header.name) ++
+    m.subobjs.map (fun d => DeclRef.subobj d.header.name) ++
     m.quots.map (fun d => DeclRef.quot d.header.name) ++
     m.specs.map (fun d => DeclRef.spec d.header.name) ++
     m.proofs.map (fun d => DeclRef.proof d.header.name)
@@ -146,6 +191,10 @@ private def build (m : CheckedModule) (importedSyms : List String := []) : Emit 
     | .alias n =>
       let some d := m.aliases.find? (·.header.name == n) | throw s!"missing alias {n}"
       checkTy (← root e.ctx.globals d.header) d.body
+    | .subobj n =>
+      let some d := m.subobjs.find? (·.header.name == n) | throw s!"missing subobject {n}"
+      e ← subobjDecl e d
+      policy := policy.join (termFloor e.ctx d.pred)
     | .quot n =>
       let some q := m.quots.find? (·.header.name == n) | throw s!"missing quotient {n}"
       e ← quotDecl e q
@@ -170,6 +219,8 @@ private def emitDeltaCore (m : CheckedModule) (importedSyms : List String := [])
   let (floor, b) ← build m importedSyms .init
   let policy := flags floor
   let mut bytes := b.finish policy
+  if !m.subobjs.isEmpty then bytes ← mergeKexp subobjSlice bytes policy
+  if uses b [``Support.mapNonempty, ``Support.prodNonempty] then bytes ← mergeKexp nonemptySlice bytes policy
   if uses b [`instDecidableEqList, `Option.instDecidableEq, `instDecidableEqProd,
       `instDecidableEqPUnit, `instDecidableIff] then
     bytes ← mergeKexp decisionSlice bytes policy
@@ -250,7 +301,8 @@ private def canonicalImport (m : CheckedModule) (data : ByteArray) :
     | throw "invalid imported KEXP header or digest"
   unless (LambekKernel.KexpParse.parseKexpTrusted src).isSome do
     throw "invalid imported KEXP tables"
-  let defs := m.specs.map (·.header.name) ++ m.quots.flatMap fun q =>
+  let defs := m.specs.map (·.header.name) ++
+    (m.subobjs.flatMap fun d => [d.header.name, d.header.name ++ ".mk"]) ++ m.quots.flatMap fun q =>
     [q.header.name, q.header.name ++ ".mk"]
   let names := defs.map fun n => s!"PSTT.{m.pkg}.{n}"
   let mut out := #[]

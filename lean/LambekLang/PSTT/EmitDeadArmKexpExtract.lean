@@ -215,7 +215,7 @@ private def functionAnns (c : PSTT.Context) (fn : Func) (lf : LowerFunc) (f : Ch
 
 def extract (m : Ast.Module) (entry : String) (opt : Bool) :
     Res (VCGen.Context × LambekText.DebugNames × Plan × List ArithVC) := do
-  let checked ← dischargeModule (← checkModule m)
+  let checked ← checkAndDischarge m
   if checked.proofs.any (fun d => d.pending || d.external.isSome) then throw "open module proof"
   let audit ← FuncVC.verifyModule m checked
   if audit.pending != 0 then throw "open function VC"

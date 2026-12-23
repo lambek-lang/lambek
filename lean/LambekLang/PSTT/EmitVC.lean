@@ -53,6 +53,11 @@ private def ty (d : Target) (t : Ty) : Res String := do
     let args := carrierArgs d n
     let name := s!"PSTT.{d.pkg}.{n}"
     return if args.isEmpty then name else par (name ++ args)
+  | .subobj n ts _ =>
+    if !h then return ← leanTerm 0 (ToKexp.ty d.env t)
+    let args ← ts.mapM (ty d)
+    let ps := if args.isEmpty then "" else par (String.intercalate ", " args) ++ " "
+    return par (ps ++ "Data_" ++ n)
   | .quot n ts =>
     if h then throw "Isabelle/HOL VC export for quotients is not supported yet"
     let mut s := s!"PSTT.{d.pkg}.{n}" ++ carrierArgs d n
@@ -159,6 +164,14 @@ private def render (d : Target) (fuel depth : Nat) (e : Term) : Res String := do
     let .mk op k es := e
     let t := asTy k
     match op, es with
+    | .subobjMk _, a :: _ =>
+      if !d.hol then return ← leanTerm depth (← ToKexp.term d.env e)
+      let .subobj n .. := t | throw "expected a subobject"
+      return par ("Abs_Data_" ++ n ++ arg (← render d f depth a))
+    | .subobjVal, [a] =>
+      if !d.hol then return ← leanTerm depth (← ToKexp.term d.env e)
+      let .subobj n .. ← a.ty | throw "expected a subobject"
+      return par ("Rep_Data_" ++ n ++ arg (← render d f depth a))
     | .quotLift .., _ =>
       if d.hol then throw "Isabelle/HOL VC export for Quotient.lift is unsupported"
       leanTerm depth (← ToKexp.term d.env e)
@@ -251,6 +264,25 @@ private def enumDef (d : Target) (e : EnumSig) : Res String := do
   let bs := carrierBinders (ToKexp.extraArgs d.env e.name)
   return s!"inductive PSTT.{d.pkg}.{e.name}{bs} : Type where\n" ++ String.join (cs.toList.map (s!"  | {·}\n"))
 
+private def typedef (d : Target) (s : SubobjDecl) : Res String := do
+  let some w := s.witness | throw s!"Isabelle/HOL typedef {s.header.name} requires a witness"
+  let m := d.env.ctx.globals
+  Check.subobject (← ToKexp.root m s.header) s
+  let some thm := m.proofs.find? (·.header.name == w) | throw s!"unknown witness theorem {w}"
+  let vs := s.header.typeParams.map fun p => tv d p.1
+  let args := if vs.isEmpty then "" else par (String.intercalate ", " vs) ++ " "
+  let base ← ty d s.base
+  let pred ← render d 1024 0 (Term.openAt (.var "x" s.base) 0 s.pred)
+  let defs := m.specs.filterMap fun v =>
+    if s.pred.calls v.header.name && v.recParam.isNone then some ("spec_" ++ v.header.name ++ "_def") else none
+  let simp := if defs.isEmpty then "" else " simp: " ++ String.intercalate " " defs
+  let mut proof := s!"by (auto{simp})"
+  if let .node _ (.exIntro a) _ := thm.term then
+    let sub := (thm.header.typeParams.map Prod.fst).zip (s.header.typeParams.map fun (x,_) => Ty.tvar x)
+    let v ← render d 1024 0 (a.inst sub [])
+    proof := s!"by (rule exI[where x=\"{v}\"], auto{simp})"
+  return s!"typedef {args}Data_{s.header.name} = \"\{v_x :: {base}. {pred}}\"\n  {proof}\n\n"
+
 private structure SourceDecl where
   name : Lean.Name
   text : String
@@ -266,6 +298,7 @@ private def declarations (m : CheckedModule) (hol : Bool) (proofs : List Checked
   let mut decls : List SourceDecl := []
   let mut terms := proofs.map (·.statement)
   if hol then
+    terms := m.subobjs.map (·.pred) ++ terms
     for s in m.specs.reverse do
       if terms.any (·.calls s.header.name) then terms := s.body :: terms
   for item in m.order do
@@ -293,6 +326,22 @@ private def declarations (m : CheckedModule) (hol : Bool) (proofs : List Checked
         let bs := carrierBinders (ToKexp.usedCarriers [ToKexp.ty e a.body])
         text := s!"abbrev Alias_{n}{bs}{binders d a.header} := {t}\n"
       decls := ⟨ToKexp.declName e n,text,#[],true⟩ :: decls
+    | .subobj n =>
+      let some s := m.subobjs.find? (·.header.name == n) | throw s!"missing subobject {n}"
+      let name := ToKexp.declName e n
+      if hol then
+        decls := ⟨name, ← typedef d s, #[], true⟩ :: decls
+        continue
+      let defs ← ToKexp.subobjDefs e s
+      d := extend n defs.xs
+      let bs := carrierBinders defs.xs ++ binders d s.header
+      let mut text := s!"def {name}{bs} : Type := {← leanTerm 0 defs.body}\n" ++
+        s!"def {name}.mk{bs} : {← leanTerm 0 defs.mkType} := {← leanTerm 0 defs.mkBody}\n"
+      let mut deps := defs.body.getUsedConstants
+      if let some (t,v) := defs.nonempty then
+        text := text ++ s!"theorem {name}.nonempty{bs} : {← leanTerm 0 t} := {← leanTerm 0 v}\n"
+        deps := deps ++ v.getUsedConstants
+      decls := ⟨name,text ++ "\n",deps,true⟩ :: decls
     | .quot n =>
       if hol then continue
       let some q := m.quots.find? (·.header.name == n) | throw s!"missing quotient {n}"
@@ -389,7 +438,10 @@ private def file (m : CheckedModule) (hol : Bool) : Res (Option String) := do
     let text := decls ++ goals
     let word := if text.contains " word)" then " \"HOL-Library.Word\"" else ""
     return some s!"theory {ns}\n  imports Main{word}\nbegin\n\n{text}end\n"
-  let support := if m.quots.isEmpty then "" else "import LambekLang.PSTT.QuotSupport\n"
+  let support := if !m.quots.isEmpty then "import LambekLang.PSTT.QuotSupport\n"
+    else if decls.contains "LambekLang.PSTT.Support." || goals.contains "LambekLang.PSTT.Support." then
+      "import LambekLang.PSTT.ToKexpSupport\n"
+    else ""
   return some s!"import LambekKexp.MfInitBase\n{support}\nnoncomputable section\n\n{decls}namespace {ns}\n\n{goals}structure LeanVCObligations : Prop where\n{fields}\nend {ns}\n"
 
 end VC

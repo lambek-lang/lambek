@@ -6,49 +6,48 @@ namespace LambekLang.PSTT.Quot.Tests
 open ToKexp LambekKernel LambekKernel.Kexp LambekStd
 
 def bag := "package bags
-## pub quotient Multiset[T] {
-##     base Sequence[T]
-##     by Permutation[T]
+## pub quotient Multiset[T] := Sequence[T] by Permutation[T] {
 ##     equivalence perm_is_equiv
 ## }
 "
 
-def exactProof := "## proof roundtrip[T](xs: Sequence[T], ys: Sequence[T]) {
+def exactProof := "## theorem roundtrip[T](xs: Sequence[T], ys: Sequence[T])
 ##     requires h: Multiset.mk(xs) == [ys]
 ##     ensures Permutation(xs, ys)
+## {
 ##     show Permutation(xs, ys) by Quotient.exact(h)
 ## }
 "
 
-def soundProof := "## proof sound[T](xs: Sequence[T], ys: Sequence[T]) {
+def soundProof := "## theorem sound[T](xs: Sequence[T], ys: Sequence[T])
 ##     requires h: Permutation(xs, ys)
 ##     ensures Multiset.mk(xs) == Multiset.mk(ys)
+## {
 ##     show [xs] == Multiset.mk(ys) by Quotient.sound(h)
 ## }
 "
 
-def operations := "## proof append_respects[T](xs: Sequence[T], xs2: Sequence[T], ys: Sequence[T], ys2: Sequence[T]) {
+def operations := "## theorem append_respects[T](xs: Sequence[T], xs2: Sequence[T], ys: Sequence[T], ys2: Sequence[T])
 ##     requires hx: Permutation(xs, xs2)
 ##     requires hy: Permutation(ys, ys2)
 ##     ensures Multiset.mk(append(xs, ys)) == Multiset.mk(append(xs2, ys2))
+## {
 ##     show Multiset.mk(append(xs, ys)) == Multiset.mk(append(xs2, ys2))
 ##         by extensionality(perm_append(xs, xs2, ys, ys2, hx, hy))
 ## }
-## definition union[T](a: Multiset[T], b: Multiset[T]) -> Multiset[T] {
-##     Quotient.lift(fn(xs, ys) => [append(xs, ys)], append_respects, a, b)
-## }
+## def union[T](a: Multiset[T], b: Multiset[T]): Multiset[T] :=
+##     Quotient.lift((xs, ys) => [append(xs, ys)], append_respects, a, b)
 "
 
-def observers := "## definition size[T](a: Multiset[T]) -> Nat {
-##     Quotient.lift(fn(xs) => xs.len, length_respects, a)
-## }
-## proposition nonempty[T](a: Multiset[T]) {
-##     Quotient.lift(fn(xs) => xs.len == 0 -> false, nonempty_respects, a)
-## }
+def observers := "## def size[T](a: Multiset[T]): Nat :=
+##     Quotient.lift((xs) => xs.len, length_respects, a)
+## def nonempty[T](a: Multiset[T]): Proposition :=
+##     Quotient.lift((xs) => xs.len == 0 -> false, nonempty_respects, a)
 "
 
-def commutativity := "## proof union_comm[T](a: Multiset[T], b: Multiset[T]) {
+def commutativity := "## theorem union_comm[T](a: Multiset[T], b: Multiset[T])
 ##     ensures union(a, b) == union(b, a)
+## {
 ##     match a, b {
 ##         case [xs], [ys] =>
 ##             chain {
@@ -60,52 +59,56 @@ def commutativity := "## proof union_comm[T](a: Multiset[T], b: Multiset[T]) {
 ## }
 "
 
-def induction := "## proof small[T](a: Multiset[T]) {
+def induction := "## theorem small[T](a: Multiset[T])
 ##     ensures size(a) == size(a)
+## {
 ##     match a { case [xs] => show size([xs]) == xs.len by unfold size }
 ## }
-## proof predicate[T](xs: Sequence[T]) {
+## theorem predicate[T](xs: Sequence[T])
 ##     ensures nonempty([xs]) == (xs.len == 0 -> false)
+## {
 ##     show nonempty([xs]) == (xs.len == 0 -> false) by unfold nonempty
 ## }
-## proof large[T](a: Multiset[T], f: Multiset[T] -> Nat -> Proposition) {
+## theorem large[T](a: Multiset[T], f: Multiset[T] -> Nat -> Proposition)
 ##     ensures f(a) == f(a)
+## {
 ##     match a { case [xs] => show f([xs]) == f([xs]) by reflexivity }
 ## }
-## proof self[T](xs: Sequence[T]) {
+## theorem self[T](xs: Sequence[T])
 ##     ensures Multiset.mk(xs) == [xs]
+## {
 ##     show Multiset.mk(xs) == [xs] by reflexivity
 ## }
-## proof direct[T](a: Multiset[T]) {
+## theorem direct[T](a: Multiset[T])
 ##     ensures a == a
-##     show a == a by Quotient.induction(a, fn(xs) => self(xs))
+## {
+##     show a == a by Quotient.induction(a, (xs) => self(xs))
 ## }
 "
 
 def sample := bag ++ operations ++ observers ++ commutativity ++ exactProof ++ soundProof ++ induction
 
 def userRelation := "package eq
-## proposition Same[T](x: T, y: T) { x == y }
-## proof reflexive_law[T](x: T) { ensures Same(x, x); show x == x by reflexivity }
-## proof reverse_law[T](x: T, y: T) { requires h: Same(x, y); ensures Same(y, x); show y == x by symmetry(h) }
-## proof compose_law[T](x: T, y: T, z: T) {
+## def Same[T](x: T, y: T): Proposition := x == y
+## theorem reflexive_law[T](x: T) ensures Same(x, x) { show x == x by reflexivity }
+## theorem reverse_law[T](x: T, y: T) requires h: Same(x, y); ensures Same(y, x) { show y == x by symmetry(h) }
+## theorem compose_law[T](x: T, y: T, z: T)
 ##     requires h: Same(x, y); requires k: Same(y, z); ensures Same(x, z)
+## {
 ##     chain { x == y by h; == z by k }
 ## }
-## quotient Box[T: Type] {
-##     base T
-##     by Same[T]
+## quotient Box[T: Type] := T by Same[T] {
 ##     reflexive reflexive_law
 ##     symmetric reverse_law
 ##     transitive compose_law
 ## }
-## definition identity[T](x: T) -> T { x }
-## proof respects[T](x: T, y: T) {
-##     requires h: Same(x, y); ensures identity(x) == identity(y); show x == y by h
+## def identity[T](x: T): T := x
+## theorem respects[T](x: T, y: T)
+##     requires h: Same(x, y); ensures identity(x) == identity(y) { show x == y by h
 ## }
-## definition unbox[T](a: Box[T]) -> T { Quotient.lift(identity, respects, a) }
-## definition read[T]() -> Box[T] -> T { Quotient.lift(identity, respects) }
-## proof beta[T](x: T) { ensures unbox([x]) == x; show unbox([x]) == x by unfold unbox }
+## def unbox[T](a: Box[T]): T := Quotient.lift(identity, respects, a)
+## def read[T](): Box[T] -> T := Quotient.lift(identity, respects)
+## theorem beta[T](x: T) ensures unbox([x]) == x { show unbox([x]) == x by unfold unbox }
 "
 
 -- Check the Type and LargeType lifts and both induction sorts with no logical
@@ -152,21 +155,21 @@ def rejected (src : String) : Bool := Id.run do
   return (checkModule m >>= Discharger.dischargeModule >>= emitDelta).toOption.isNone
 
 def badCarrier := "package p
-## quotient Bad { base Proposition; by Eq; equivalence eq_is_equiv }"
+## quotient Bad := Proposition by Eq { equivalence eq_is_equiv }"
 
 def badRelation := "package p
-## large proposition R(x: Nat, y: Nat) { forall (P: Proposition) P }
-## quotient Bad { base Nat; by R; equivalence eq_is_equiv }"
+## def R(x: Nat, y: Nat): LargeProposition := forall (P: Proposition) P
+## quotient Bad := Nat by R { equivalence eq_is_equiv }"
 
-private def largeEq := userRelation.replace "## proposition Same" "## large proposition Same"
+private def largeEq := userRelation.replace ": Proposition :=" ": LargeProposition :="
 
-def noRespect := bag ++ "## definition bad[T](a: Multiset[T]) -> Nat { Quotient.lift(fn(x) => x.len, a) }"
-def wrongRespect := bag ++ "## definition bad[T](a: Multiset[T]) -> Nat { Quotient.lift(fn(xs) => 0, length_respects, a) }"
-def nonRespecting := bag ++ "## proof leak_respects[T](xs: Sequence[T], ys: Sequence[T]) {
-##   requires h: xs == ys; ensures xs == ys; show xs == ys by h
+def noRespect := bag ++ "## def bad[T](a: Multiset[T]): Nat := Quotient.lift((x) => x.len, a)"
+def wrongRespect := bag ++ "## def bad[T](a: Multiset[T]): Nat := Quotient.lift((xs) => 0, length_respects, a)"
+def nonRespecting := bag ++ "## theorem leak_respects[T](xs: Sequence[T], ys: Sequence[T])
+##   requires h: xs == ys; ensures xs == ys { show xs == ys by h
 ## }
-## definition leak[T](a: Multiset[T]) -> Sequence[T] { Quotient.lift(fn(xs) => xs, leak_respects, a) }"
-def badInd := bag ++ "## definition bad[T](a: Multiset[T]) -> Sequence[T] { Quotient.induction(a, fn(xs) => xs) }"
+## def leak[T](a: Multiset[T]): Sequence[T] := Quotient.lift((xs) => xs, leak_respects, a)"
+def badInd := bag ++ "## def bad[T](a: Multiset[T]): Sequence[T] := Quotient.induction(a, (xs) => xs)"
 
 #guard rejected badCarrier
 #guard rejected badRelation
@@ -175,21 +178,22 @@ def badInd := bag ++ "## definition bad[T](a: Multiset[T]) -> Sequence[T] { Quot
 #guard rejected wrongRespect
 #guard rejected badInd
 #guard rejected "package p
-## quotient Bad[T: LargeType] { base Sequence[T]; by Permutation; equivalence perm_is_equiv }"
+## quotient Bad[T: LargeType] := Sequence[T] by Permutation { equivalence perm_is_equiv }"
 #guard rejected "package p
-## quotient Bad { base Sequence[Proposition]; by Permutation; equivalence perm_is_equiv }"
+## quotient Bad := Sequence[Proposition] by Permutation { equivalence perm_is_equiv }"
 #guard rejected nonRespecting
 #guard rejected "package p
-## quotient Bad[T] { base Sequence[T]; by Permutation; equivalence eq_is_equiv }"
+## quotient Bad[T] := Sequence[T] by Permutation { equivalence eq_is_equiv }"
 #guard rejected "package p
-## quotient Bad[T] { base Sequence[T]; by Permutation[Nat]; equivalence perm_is_equiv }"
+## quotient Bad[T] := Sequence[T] by Permutation[Nat] { equivalence perm_is_equiv }"
 #guard rejected (userRelation.replace "transitive compose_law" "transitive reverse_law")
-#guard rejected (bag ++ "## definition leak[T](a: Multiset[T]) -> Sequence[T] { Quotient.lift(fn(xs) => xs, length_respects, a) }")
-#guard rejected (bag ++ "## proposition bad[T](a: Multiset[T]) { Quotient.lift(fn(xs) => forall (P: Proposition) P, nonempty_respects, a) }")
-#guard rejected (bag ++ "## definition bad(a: Multiset[Proposition]) -> Nat { 0 }")
-#guard rejected (bag ++ "## proof bad[T](x: Sequence[T]) { ensures [x] == [x]; show [x] == [x] by reflexivity }")
-#guard rejected (bag ++ "## proof bad[T](x: Sequence[T], y: Sequence[T]) {
+#guard rejected (bag ++ "## def leak[T](a: Multiset[T]): Sequence[T] := Quotient.lift((xs) => xs, length_respects, a)")
+#guard rejected (bag ++ "## def bad[T](a: Multiset[T]): Proposition := Quotient.lift((xs) => forall (P: Proposition) P, nonempty_respects, a)")
+#guard rejected (bag ++ "## def bad(a: Multiset[Proposition]): Nat := 0")
+#guard rejected (bag ++ "## theorem bad[T](x: Sequence[T]) ensures [x] == [x] { show [x] == [x] by reflexivity }")
+#guard rejected (bag ++ "## theorem bad[T](x: Sequence[T], y: Sequence[T])
 ##   requires h: Permutation(x, x); ensures Multiset.mk(x) == [y]
+## {
 ##   show Multiset.mk(x) == [y] by extensionality(h) }")
 #guard rejected (bag ++ exactProof.replace "Permutation(xs, ys)" "Permutation(ys, xs)")
 #guard rejected (bag ++ operations ++ commutativity.replace "comm(xs, ys)" "comm(ys, xs)")

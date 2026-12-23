@@ -446,9 +446,9 @@ private partial def stmtsMutateCap (astMod : Ast.Module) (checked : CheckedModul
                         exprCallsMut astMod checked capOfSlice capName e
       | .bind _ e | .eval e | .test e | .inspect e =>
         exprCallsMut astMod checked capOfSlice capName e
-      | .ret es | .next es => es.any (exprCallsMut astMod checked capOfSlice capName)
+      | .ret es => es.any (exprCallsMut astMod checked capOfSlice capName)
       | .loop xs => xs.any fun (_, e) => exprCallsMut astMod checked capOfSlice capName e
-      | .narrow _ e _ => exprCallsMut astMod checked capOfSlice capName e
+      | .next xs => xs.any fun (_, e) => exprCallsMut astMod checked capOfSlice capName e
       | _ => false
     here || stmtsMutateCap astMod checked capOfSlice capName body ||
             stmtsMutateCap astMod checked capOfSlice capName tail
@@ -488,31 +488,28 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
       for ens in s.cf.ensures do
         let goal ← liftM (instantiate s.entryVars s.env s.entryCaps s.curCaps retTerm ens)
         proveAuto "postcondition (ensures)" goal
-    | .narrow (i, _) cur p =>
+    | .inspect (.call "check_index" [cur, .var p]) =>
+      let arms ← liftM (Ast.indexMatch p body)
       let curTerm ← evalExpr cur
       let (_, seqTerm) ← sliceCapFor p
       let inBounds := form "<" (toNatTerm curTerm) (lenTerm seqTerm)
       let saved ← get
       -- Then branch: in-bounds index narrowed.
       assumeFresh "idx" inBounds
-      modify fun s => { s with env := (i, curTerm) :: s.env }
-      verifyStmts (path ++ [0]) body
+      modify fun s => { s with env := (arms.binder.1, curTerm) :: s.env }
+      verifyStmts (path ++ [arms.hitIdx, 0]) arms.hit
       let afterThen ← get
       -- Else branch: out-of-bounds.
       set { saved with floor := afterThen.floor, pending := afterThen.pending,
                        vcsChecked := afterThen.vcsChecked, freshId := afterThen.freshId }
       assumeFresh "oob" (neg inBounds)
-      match tail with
-      | [.node .otherwise elseRail elseBody] =>
-        let elseAnns := lookupSiteAnns saved.cf (path.dropLast ++ [idx + 1])
-        match elseAnns.findSome? fun a => match a with | .unreachable r => some r | _ => none with
-        | some reason => proveDeadArm "unreachable check_index arm" reason inBounds
-        | none =>
-          if elseRail.spec.any (fun a => a matches .unreachable _) then
-            throw s!"{saved.fn.name}: missing checked unreachable site"
-          verifyStmts (path.dropLast ++ [idx + 1, 0]) elseBody
-      | _ =>
-        verifyStmts (path.dropLast ++ [idx + 1]) tail
+      let missPath := path ++ [arms.missIdx]
+      let anns := lookupSiteAnns saved.cf missPath
+      match anns.findSome? fun a => match a with | .unreachable r => some r | _ => none with
+      | some reason => proveDeadArm "unreachable check_index arm" reason inBounds
+      | none =>
+        unless arms.missRail.spec.isEmpty do throw s!"{saved.fn.name}: missing checked unreachable site"
+        verifyStmts (missPath ++ [0]) arms.miss
     | .test cond =>
       let (thenProp, elseProp) ← evalCond cond
       let saved ← get
@@ -587,9 +584,8 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
       let s ← get
       let some frame := s.activeLoop
         | throw s!"{s.fn.name}: continue outside loop"
-      unless nextArgs.length == frame.paramNames.length do
-        throw s!"{s.fn.name}: continue arity mismatch"
-      let nextVals ← nextArgs.mapM (evalExpr ·)
+      liftM (Ast.checkContinue frame.paramNames nextArgs)
+      let nextVals ← nextArgs.mapM fun (_, e) => evalExpr e
       let nextEnv := frame.paramNames.zip nextVals ++ frame.loopEnv
       let s ← get
       -- 1. Check loop invariant preservation.

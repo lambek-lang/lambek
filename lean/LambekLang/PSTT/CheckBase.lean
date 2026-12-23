@@ -19,6 +19,7 @@ def Ty.inst (s : Params) : Ty → Ty
   | .seq t => .seq (t.inst s)
   | .opt t => .opt (t.inst s)
   | .data n ts => .data n (ts.map (Ty.inst s))
+  | .subobj n ts l => .subobj n (ts.map (Ty.inst s)) l
   | .quot n ts => .quot n (ts.map (Ty.inst s))
   | .arrow a b => .arrow (a.inst s) (b.inst s)
   | .prod a b => .prod (a.inst s) (b.inst s)
@@ -28,22 +29,17 @@ def Kind.inst (s : Params) : Kind → Kind
   | .val t => .val (t.inst s)
   | .large => .large
 
-def Ty.known (c : Context) : Ty → Bool
-  | .tvar x => c.tvars.contains x
-  | .data n ts => ts.isEmpty && c.globals.enums.any (·.name == n)
-  | .quot n ts =>
-    (c.globals.quots.find? (·.header.name == n)).any fun q =>
-      q.header.typeParams.length == ts.length && ts.all (Ty.known c)
-  | .seq t | .opt t => t.known c
-  | .arrow a b | .prod a b => a.known c && b.known c
-  | _ => true
-
-def checkTy (c : Context) (t : Ty) : Res Unit := do
-  unless t.sort?.isSome && t.known c do throw "ill-formed type or non-Type argument"
-
 def Ty.isInhabited (c : Context) (fuel : Nat := 16) : Ty → Bool
   | .tvar v => c.inhabited.contains v
   | .seq _ | .opt _ | .bool | .unit => true
+  | .subobj n ts l =>
+    match fuel with
+    | 0 => false
+    | f + 1 =>
+      (c.globals.subobjs.find? (·.header.name == n)).any fun d =>
+        d.large == l && d.witness.isSome && d.header.typeParams.length == ts.length &&
+          (d.header.typeParams.zip ts).all fun ((_, b), t) =>
+            t.sortOf == .type && (b != some "Inhabited" || t.isInhabited c f)
   | .quot n ts =>
     match fuel with
     | 0 => false
@@ -53,6 +49,24 @@ def Ty.isInhabited (c : Context) (fuel : Nat := 16) : Ty → Bool
         (q.base.inst sub).isInhabited c f
   | .prod a b => a.isInhabited c fuel && b.isInhabited c fuel
   | t => t.numeric
+
+def Ty.known (c : Context) : Ty → Bool
+  | .tvar x => c.tvars.contains x
+  | .data n ts => ts.isEmpty && c.globals.enums.any (·.name == n)
+  | .subobj n ts l =>
+    (c.globals.subobjs.find? (·.header.name == n)).any fun d =>
+      d.large == l && d.header.typeParams.length == ts.length &&
+      ts.all (fun t => t.sortOf == .type && t.known c) &&
+      (d.header.typeParams.zip ts).all fun ((_, b), t) => b != some "Inhabited" || t.isInhabited c
+  | .quot n ts =>
+    (c.globals.quots.find? (·.header.name == n)).any fun q =>
+      q.header.typeParams.length == ts.length && ts.all (Ty.known c)
+  | .seq t | .opt t => t.known c
+  | .arrow a b | .prod a b => a.known c && b.known c
+  | _ => true
+
+def checkTy (c : Context) (t : Ty) : Res Unit := do
+  unless t.sort?.isSome && t.known c do throw "ill-formed type or non-Type argument"
 
 def typeArgs (c : Context) (h : Ast.GhostHeader) (args : List Ty) : Res Params := do
   unless args.length == h.typeParams.length do throw "wrong number of type arguments"
@@ -79,6 +93,9 @@ def resolveTy (c : Context) (e : Ast.GhostTy) : Res Ty := do
       if let [t] := ts then
         if n == "Sequence" then return .seq t
         if n == "Option" then return .opt t
+      if let some d := c.globals.subobjs.find? (·.header.name == n) then
+        discard <| typeArgs c d.header ts
+        return .subobj n ts d.large
       if let some q := c.globals.quots.find? (·.header.name == n) then
         discard <| typeArgs c q.header ts
         return .quot n ts
@@ -116,6 +133,7 @@ def Op.inst (s : Params) : Op → Op
   | .lam t => .lam (t.inst s)
   | .quant b t => .quant b (t.inst s)
   | .call n ts => .call n (ts.map (Ty.inst s))
+  | .subobjMk (.lemma n ts hs) => .subobjMk (.lemma n (ts.map (Ty.inst s)) hs)
   | .quotMk n ts => .quotMk n (ts.map (Ty.inst s))
   | .quotLift n ts r b => .quotLift n (ts.map (Ty.inst s)) r b
   | .matchExpr t cs => .matchExpr (t.inst s) cs
@@ -230,6 +248,21 @@ def conjunction (ps : List Term) : Term :=
   | [p] => p
   | p :: qs => form "&&" p (conjunction qs)
 
+def subobjParts (c : Context) (t : Ty) : Res (Ty × Term) := do
+  let .subobj n ts l := t | throw "expected a subobject"
+  let some d := c.globals.subobjs.find? (·.header.name == n) | throw s!"unknown subobject {n}"
+  unless d.large == l do throw "subobject sort mismatch"
+  let sub ← typeArgs c d.header ts
+  return (d.base.inst sub, d.pred.inst sub [])
+
+def subobjVal (c : Context) (a : Term) : Res Term := do
+  let (base, _) ← subobjParts c (← a.ty)
+  return .mk .subobjVal (.val base) [a]
+
+def subobjProp (c : Context) (a : Term) : Res Term := do
+  let (_, pred) ← subobjParts c (← a.ty)
+  return Term.openAt (← subobjVal c a) 0 pred
+
 def quotLookup (c : Context) (name : String) (ts : List Ty) : Res (QuotDecl × Params × Ty) := do
   let some q := c.globals.quots.find? (·.header.name == name) | throw s!"unknown quotient {name}"
   let sub ← typeArgs c q.header ts
@@ -289,6 +322,7 @@ private def reduceAux (c : Context) (fuel remaining : Nat) (e : Term) : Res (Ter
           if let some branch := arms[idx]? then
             return ← reduceAux c f budget (openMany cargs branch)
       return (.mk op k es, budget)
+    | .subobjVal, [.mk (.subobjMk _) _ (a :: _)] => return (a, budget)
     | .quotLift qName ts _ false, [fn, .mk (.quotMk mName _) _ [rep]] =>
       if qName == mName then
         let _ ← quotLookup c qName ts

@@ -144,7 +144,7 @@ def main (args : List String) : IO Unit := do
   let run := fun out entry => exercise base m out entry
     (if entry == "main" then "lbk_forest" else "lbk_forest_bench")
   let negative := do
-    let bogus := source ++ "\n## proof invalid(x: Nat) {\n##     ensures x < x\n##     show x < x by auto\n## }\n"
+    let bogus := source ++ "\n## theorem invalid(x: Nat)\n##     ensures x < x\n## {\n##     show x < x by auto\n## }\n"
     reject base (← IO.ofExcept (parse bogus)) "unrelated false proof"
     reject base (shifted m) "left shift"
     reject base (← IO.ofExcept (parse (source.replace "i >> 1" "i * 2"))) "doubling"

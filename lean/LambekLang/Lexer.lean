@@ -14,6 +14,7 @@ structure Line where
   code : Tokens
   rail : RailTokens := {}
   topGhost : Bool := false
+  afterGap : Bool := false
   runtime : String := ""
   noSpec : String := ""
 deriving Inhabited
@@ -106,11 +107,15 @@ def eraseCap (s : String) := erase s true
 def rows (ls : List Line) : Result (List Line) := do
   let mut out : Array Line := #[]
   let mut rdepth : Nat := 0
+  let mut gap := false
   for l in ls do
     if l.code.isEmpty && l.rail.cap.isEmpty then
-      if l.rail.spec.isEmpty then continue
+      if l.rail.spec.isEmpty then
+        gap := true
+        continue
       if rdepth == 0 then
-        out := out.push { code := [], rail := l.rail, topGhost := true }
+        out := out.push { code := [], rail := l.rail, topGhost := true, afterGap := gap }
+        gap := false
       else
         let some prev := out.back? | throw "orphan rail"
         unless !prev.topGhost && prev.code != ["}"] do
@@ -118,9 +123,10 @@ def rows (ls : List Line) : Result (List Line) := do
         let spec := if prev.rail.spec.isEmpty then l.rail.spec else prev.rail.spec ++ ["\n"] ++ l.rail.spec
         out := out.modify (out.size - 1) fun x => { x with rail := { x.rail with spec } }
       continue
+    gap := false
     if l.code.isEmpty && !l.rail.cap.isEmpty then
       let some prev := out.back? | throw "orphan rail"
-      unless !prev.topGhost && prev.code.getLast? == some "{" do
+      unless !prev.topGhost && (prev.code.getLast? == some "{" || (prev.code.dropWhile (· == "pub")).head? == some "fn") do
         throw "rail must follow a block opener"
       if prev.rail != {} then throw "misplaced capability rail"
       out := out.modify (out.size - 1) fun x => { x with rail := l.rail }
@@ -201,7 +207,10 @@ def eat (t : String) : P Bool := do
 def need (t : String) : P Unit := do
   unless ← eat t do throw s!"expected {t}, got {← peek}"
 
-def name : P String := do liftM (ident (← pop))
+def name : P String := do
+  let x ← pop
+  if x == "fn" then throw "fn is reserved for runtime functions"
+  liftM (ident x)
 
 def label : P (Option String) := do
   skipNL

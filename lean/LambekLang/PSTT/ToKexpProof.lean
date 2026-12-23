@@ -152,6 +152,13 @@ private def step (e : Env) (p : Term) (r : Rule) (ps : List CoreProofTerm) (hs :
     let (f, g) ← sides e.ctx "==" p
     let .arrow a b ← f.ty | throw "expected arrow"
     return mkApp5 (c ``Support.funExt) (ty e a) (ty e b) (← term e f) (← term e g) h
+  | .subobjProp a, [] =>
+    let (u, pred) ← subobjExpr e (← a.ty)
+    return mkApp3 (one `Subtype.property) u pred (← term e a)
+  | .subobjExt, [h] =>
+    let (a,b) ← sides e.ctx "==" p
+    let (u, pred) ← subobjExpr e (← a.ty)
+    return mkApp5 (one `Subtype.eq) u pred (← term e a) (← term e b) h
   | .quotInd scrut, [h] =>
     let .quot qName ts ← scrut.ty | throw "expected quotient"
     let (q, sub, baseTy) ← quotLookup e.ctx qName ts
@@ -172,13 +179,7 @@ private def step (e : Env) (p : Term) (r : Rule) (ps : List CoreProofTerm) (hs :
   | .decIf q, [l, h] =>
     return mkApp5 (zero `Decidable.byCases) (← term e q) (← term e p) (← decision e q) l h
   | .byDecide, [] =>
-    let q ← term e p
-    let d ← decision e p
-    let bit := mkApp2 (c `Decidable.decide) q d
-    let refl := mkApp2 (one `Eq.refl) (c `Bool) (c `Bool.true)
-    let m := mkLambda `b .default (c `Bool) (mkApp2 (c `Bool.Reflects) (mkBVar 0) q)
-    return mkApp6 (one `Eq.subst) (c `Bool) m bit (c `Bool.true) refl
-      (mkApp2 (c `Decidable.reflects_decide) q d)
+    return decideProof (← term e p) (← decision e p)
   | .byAutoPlaceholder, _ | .externRef .., _ => throw "unclosed proof"
   | _, _ => throw "invalid rule or arity"
 

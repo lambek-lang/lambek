@@ -1,21 +1,24 @@
 package bsearch
 
-## proof mid_in_bounds(lo: U64, hi: U64) {
+## theorem mid_in_bounds(lo: U64, hi: U64)
 ##     requires lo.toNat < hi.toNat
 ##     ensures (lo + ((hi - lo) >> U64(1))).toNat < hi.toNat
+## {
 ##     show (lo + ((hi - lo) >> U64(1))).toNat < hi.toNat by auto
 ## }
 
-pub fn fill_sorted(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32]
+pub fn fill_sorted(p: Slice@c[U32], n: U64) -> Unit  # m: Memory@c[Unique; U32]
     ## requires n.toNat == value(m).len
     ## ensures value(m).len == old(value(m)).len
+{
     for j := 0 {  ## invariant j.toNat <= n.toNat && value(m).len == old(value(m)).len
                   ## decreases n.toNat - j.toNat
         if j < n {
-            if Some(i) := check_index(j, p) {
+            match check_index(j, p) {
+            case Some(i) =>
                 p[i] = U32(j * 3)  # m
-                continue(j + 1)
-            } else {  ## unreachable by auto
+                continue(j := j + 1)
+            case None =>  ## unreachable by auto
                 return
             }
         } else {
@@ -24,26 +27,28 @@ pub fn fill_sorted(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32
     }
 }
 
-pub fn bsearch(p: Slice@c[U32], n: U64, key: U32) -> U64 {  # m: Memory@c[Unique; U32]
+pub fn bsearch(p: Slice@c[U32], n: U64, key: U32) -> U64  # m: Memory@c[Unique; U32]
     ## requires n.toNat == value(m).len
     ## ensures result.toNat <= value(m).len
+{
     for lo := 0, hi := n {  ## invariant lo.toNat <= hi.toNat && hi.toNat <= value(m).len
                             ## decreases hi.toNat - lo.toNat
         if lo < hi {
             diff := hi - lo
             half := diff >> 1
             mid := lo + half
-            if Some(i) := check_index(mid, p) {
+            match check_index(mid, p) {
+            case Some(i) =>
                 val := p[i]  # m
                 if val == key {
                     return mid
                 }
                 if val < key {
-                    continue(mid + 1, hi)
+                    continue(lo := mid + 1, hi := hi)
                 } else {
-                    continue(lo, mid)
+                    continue(lo := lo, hi := mid)
                 }
-            } else {  ## unreachable by mid_in_bounds
+            case None =>  ## unreachable by mid_in_bounds
                 return n
             }
         } else {

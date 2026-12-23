@@ -43,54 +43,66 @@ def scalar (e : Env) : Ty → Name
   | .nat => `Nat | .int => `Int | .unit => `Unit | .bool => `Bool
   | t => .mkSimple ((if signed t then "Int" else "UInt") ++ toString (width e t))
 
-def ty (e : Env) : Ty → E
-  | .prop => prop
-  | .tvar x => tv x
-  | .poolMap => mkFVar ⟨`PoolMap⟩
-  | .worldPerm => mkFVar ⟨`WorldPerm⟩
-  | .data n _ => ref e n
-  | .quot n ts => mkAppN (ref e n) (ts.map (ty e)).toArray
-  | .arrow a b => arr (ty e a) (ty e b)
-  | .prod a b => mkApp2 (c `Prod [.zero, .zero]) (ty e a) (ty e b)
-  | .seq t => mkApp (zero `List) (ty e t)
-  | .opt t => mkApp (zero `Option) (ty e t)
-  | t => c (scalar e t)
-
 def fromNat (e : Env) (t : Ty) (x : E) :=
   if t == .nat then x else mkApp (c ((scalar e t).str "ofNat")) x
 
-def defaultVal (e : Env) (t : Ty) (fuel : Nat := 16) : E :=
-  match t with
-  | .bool => c `Bool.false
-  | .unit => c `Unit.unit
-  | .seq a => mkApp (zero `List.nil) (ty e a)
-  | .opt a => mkApp (zero `Option.none) (ty e a)
-  | .prod a b =>
-    match fuel with
-    | 0 => fromNat e .nat (mkRawNatLit 0)
-    | f + 1 => mkApp4 (c `Prod.mk [.zero, .zero]) (ty e a) (ty e b) (defaultVal e a f) (defaultVal e b f)
-  | .quot qName ts =>
-    match fuel with
-    | 0 => fromNat e .nat (mkRawNatLit 0)
-    | f + 1 =>
-      match e.ctx.globals.quots.find? (·.header.name == qName) with
-      | some q =>
-        let sub := (q.header.typeParams.map Prod.fst).zip ts
-        let baseTy := q.base.inst sub
-        let mkFn := mkAppN (c ((declName e qName).str "mk")) (extraArgs e qName ++ ts.map (ty e)).toArray
-        mkApp mkFn (defaultVal e baseTy f)
-      | none => fromNat e .nat (mkRawNatLit 0)
-  | _ => fromNat e t (mkRawNatLit 0)
+def defaultVal (e : Env) (t : Ty) : E :=
+  if t == .bool then c `Bool.false else fromNat e t (mkRawNatLit 0)
 
-def arguments (e : Env) (h : Ast.GhostHeader) (ts : List Ty) : Array E := Id.run do
-  let mut args := #[]
-  for (_, b) in h.typeParams, t in ts do
-    args := args.push (ty e t)
-    if b == some "Inhabited" then
-      args := args.push (match t with
-        | .tvar x => inst x
-        | _ => mkApp2 (one `Nonempty.intro) (ty e t) (defaultVal e t))
-  return args
+private def typeArguments (h : Ast.GhostHeader) (args : List (E × Option E)) : Array E := Id.run do
+  let mut out := #[]
+  for (_, b) in h.typeParams, (u, proof) in args do
+    out := out.push u
+    if b == some "Inhabited" then out := out ++ proof.toArray
+  return out
+
+/-- Nonempty evidence lives in Prop. In particular there is no operation
+    extracting a chosen value from a subobject existence theorem. -/
+private def typeInfo (e : Env) (fuel : Nat) (t : Ty) : E × Option E :=
+  let intro := fun u a => mkApp2 (one `Nonempty.intro) u a
+  let plain := fun (u : E) => (u, none)
+  match t with
+  | .prop => plain prop
+  | .tvar x => (tv x, some (inst x))
+  | .poolMap => plain (mkFVar ⟨`PoolMap⟩)
+  | .worldPerm => plain (mkFVar ⟨`WorldPerm⟩)
+  | .data n _ => plain (ref e n)
+  | .subobj n ts _ =>
+    let args := ts.map (typeInfo e fuel)
+    let decl := e.ctx.globals.subobjs.find? (·.header.name == n)
+    let params := (extraArgs e n).toArray ++ (decl.map fun d => typeArguments d.header args).getD #[]
+    let proof := decl.bind (·.witness) |>.map fun _ => mkAppN (c ((declName e n).str "nonempty")) params
+    (mkAppN (c (declName e n)) params, proof)
+  | .quot n ts =>
+    let params := (extraArgs e n ++ ts.map fun a => (typeInfo e fuel a).1).toArray
+    let u := mkAppN (c (declName e n)) params
+    (u, do
+      match fuel, e.ctx.globals.quots.find? (·.header.name == n) with
+      | f+1, some q =>
+        let (base, h) := typeInfo e f (q.base.inst ((q.header.typeParams.map Prod.fst).zip ts))
+        let mk := mkAppN (c ((declName e n).str "mk")) params
+        return mkApp4 (c ``Support.mapNonempty) base u mk (← h)
+      | _, _ => none)
+  | .arrow a b => plain (arr (typeInfo e fuel a).1 (typeInfo e fuel b).1)
+  | .prod a b =>
+    let (u, hu) := typeInfo e fuel a
+    let (v, hv) := typeInfo e fuel b
+    (mkApp2 (c `Prod [.zero, .zero]) u v, do return mkApp4 (c ``Support.prodNonempty) u v (← hu) (← hv))
+  | .seq a | .opt a =>
+    let seq := t matches .seq _
+    let v := (typeInfo e fuel a).1
+    let u := mkApp (zero (if seq then `List else `Option)) v
+    (u, some (intro u (mkApp (zero (if seq then `List.nil else `Option.none)) v)))
+  | .unit => (c `Unit, some (intro (c `Unit) (c `Unit.unit)))
+  | _ =>
+    let u := c (scalar e t)
+    (u, some (intro u (defaultVal e t)))
+termination_by (fuel, sizeOf t)
+
+def ty (e : Env) (t : Ty) := (typeInfo e 16 t).1
+
+def arguments (e : Env) (h : Ast.GhostHeader) (ts : List Ty) :=
+  typeArguments h (ts.map (typeInfo e 16))
 
 def magnitude (e : Env) (t : Ty) (x : E) :=
   if t == .int || t == .nat then x
@@ -308,6 +320,13 @@ private def applyRecursor (e : Env) (scrutTy : Ty) (motive : E) (armEs : List E)
       (extraArgs e n ++ [motive] ++ armEs ++ [scrutE]).toArray
   | _ => throw "unsupported match type in ToKexp"
 
+def decideProof (q d : E) : E := Id.run do
+    let bit := mkApp2 (c `Decidable.decide) q d
+    let refl := mkApp2 (one `Eq.refl) (c `Bool) (c `Bool.true)
+    let m := mkLambda `b .default (c `Bool) (mkApp2 (c `Bool.Reflects) (mkBVar 0) q)
+    return mkApp6 (one `Eq.subst) (c `Bool) m bit (c `Bool.true) refl
+      (mkApp2 (c `Decidable.reflects_decide) q d)
+
 private def compile (e : Env) (fuel : Nat) (p : Term) : Res E := do
   match fuel with
   | 0 => throw "term nesting limit"
@@ -353,6 +372,26 @@ private def compile (e : Env) (fuel : Nat) (p : Term) : Res E := do
       | .bound i, [] => return mkBVar i
       | .lit n, [] => return fromNat e t (mkRawNatLit n)
       | .ctor n, _ => return mkAppN (← ctor e t n) xs.toArray
+      | .subobjMk wit, a :: vs =>
+        let .subobj n ts _ := t | throw "expected subobject"
+        let some d := e.ctx.globals.subobjs.find? (·.header.name == n) | throw "unknown subobject"
+        let params := (extraArgs e n).toArray ++ arguments e d.header ts
+        let mk := mkAppN (c ((declName e n).str "mk")) params
+        let pf ← match wit with
+          | .hyp x => pure (localVar x)
+          | .lemma name us hs => do
+            pure (mkAppN (← proofRefExpr e name us) (vs ++ hs.map localVar).toArray)
+          | .decide => do
+            let (_, pred) ← subobjParts e.ctx t
+            let some v := es.head? | throw "missing representative"
+            let q ← reduce e.ctx 128 (Term.openAt v 0 pred)
+            pure (decideProof (← compile e f q) (← synth e (compile e f) q))
+        return mkApp2 mk a pf
+      | .subobjVal, [a] =>
+        let [v] := es | throw "missing subobject"
+        let (base, pred) ← subobjParts e.ctx (← v.ty)
+        let u := ty e base
+        return mkApp3 (one `Subtype.val) u (mkLambda .anonymous .default u (← compile e f pred)) a
       | .quotMk qName ts, [repE] =>
         let mkFn := mkAppN (c ((declName e qName).str "mk")) (extraArgs e qName ++ ts.map (ty e)).toArray
         return mkApp mkFn repE
@@ -370,6 +409,11 @@ private def compile (e : Env) (fuel : Nat) (p : Term) : Res E := do
       | _, _ => throw "open or malformed term"
 
 def term (e : Env) := compile e 1024
+
+def subobjExpr (e : Env) (t : Ty) : Res (E × E) := do
+  let (base, pred) ← subobjParts e.ctx t
+  let u := ty e base
+  return (u, mkLambda .anonymous .default u (← term e pred))
 
 /-- Compile a structurally recursive `CheckedSpec` directly to `Nat.rec`/`List.rec`/etc.
     at `PolicyFloor.none` by generalizing non-recursive parameters into the motive. -/

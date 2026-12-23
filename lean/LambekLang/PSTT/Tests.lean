@@ -8,17 +8,18 @@ open ToKexp LambekKernel LambekKernel.Kexp LambekStd
 private def checked (s : String) (enums : List EnumSig := []) (bits := 64) : Res CheckedModule := do
   checkModule (← parse ("package Sample\n" ++ s)) enums bits
 
-private def forest := "## proposition ValidForest(xs: Sequence[U32]) {
+private def forest := "## def ValidForest(xs: Sequence[U32]): Proposition :=
 ##   forall (i: Nat) i < xs.len -> xs[i].toNat < xs.len
-## }
-## proof forest_step(xs: Sequence[U32], cur: U64) {
+## theorem forest_step(xs: Sequence[U32], cur: U64)
 ##   requires hv: ValidForest(xs)
 ##   requires hcur: cur.toNat < xs.len
 ##   ensures xs[cur.toNat].toNat < xs.len
+## {
 ##   show xs[cur.toNat].toNat < xs.len by hv(cur.toNat, hcur)
 ## }"
 
-private def induction := "## proof natInd(n: Nat, y: Nat) { ensures n == n && y == y
+private def induction := "## theorem natInd(n: Nat, y: Nat) ensures n == n && y == y
+## {
 ##   induction n generalizing y {
 ##     case 0 => split { show 0 == 0 by reflexivity } { show y == y by reflexivity }
 ##     case succ(k, ih) =>
@@ -26,7 +27,8 @@ private def induction := "## proof natInd(n: Nat, y: Nat) { ensures n == n && y 
 ##       split { show succ(k) == succ(k) by reflexivity } { show y == y by fact.right }
 ##   }
 ## }
-## proof listInd[T](xs: Sequence[T], y: Nat) { ensures xs == xs && y == y
+## theorem listInd[T](xs: Sequence[T], y: Nat) ensures xs == xs && y == y
+## {
 ##   induction xs generalizing y {
 ##     case nil => split { show nil == nil by reflexivity } { show y == y by reflexivity }
 ##     case cons(a, tl, ih) =>
@@ -35,84 +37,97 @@ private def induction := "## proof natInd(n: Nat, y: Nat) { ensures n == n && y 
 ##   }
 ## }"
 
-private def calcSteps := "## definition ident[T: Inhabited](x: T) -> T { x }
-## proof same[T: Inhabited](x: T) { ensures ident(x) == x; show ident(x) == x by unfold ident }
-## proof useSame(x: Nat) { ensures ident(x) == x; show ident(x) == x by same(x) }
-## proof calcTest(a: Nat, b: Nat, c: Nat) {
+private def calcSteps := "## def ident[T: Inhabited](x: T): T := x
+## theorem same[T: Inhabited](x: T) ensures ident(x) == x { show ident(x) == x by unfold ident }
+## theorem useSame(x: Nat) ensures ident(x) == x { show ident(x) == x by same(x) }
+## theorem calcTest(a: Nat, b: Nat, c: Nat)
 ##   requires h1: a == b
 ##   requires h2: c == b
 ##   ensures ident(a) == c
+## {
 ##   have back: b == c by symmetry(h2)
 ##   have both: a == c by rewrite [h1, <- h2]
 ##   chain { ident(a) == a by unfold ident; == b by h1; == c by back }
 ## }
-## proof chainOrder(a: Nat, b: Nat, c: Nat) {
+## theorem chainOrder(a: Nat, b: Nat, c: Nat)
 ##   requires h: a <= b
 ##   requires k: b < c
 ##   ensures a < c
+## {
 ##   chain { a == a by reflexivity; <= b by h; < c by k; == c by reflexivity }
 ## }
-## proof impl(P: Proposition, Q: Proposition, R: Proposition) {
+## theorem impl(P: Proposition, Q: Proposition, R: Proposition)
 ##   requires h: P <-> Q
 ##   requires k: Q -> R
 ##   ensures P -> R
+## {
 ##   chain { P <-> Q by h; -> R by k }
 ## }
-## proof equiv(P: Proposition, Q: Proposition, R: Proposition) {
+## theorem equiv(P: Proposition, Q: Proposition, R: Proposition)
 ##   requires h: P <-> Q
 ##   requires k: Q <-> R
 ##   ensures P <-> R
+## {
 ##   chain { P <-> Q by h; <-> R by k }
 ## }"
 
-private def higher := "## large alias HProp := WorldPerm -> Proposition
-## definition sep(p: HProp, q: HProp) -> HProp { fn(w) => p(w) && q(w) }
-## large proposition Same(p: HProp, q: HProp) { p == q }
-## proof self(p: HProp) { ensures Same(p, p); show p == p by reflexivity }
-## proof logical(p: HProp, q: HProp) {
+private def higher := "## def HProp: LargeType := WorldPerm -> Proposition
+## def sep(p: HProp, q: HProp): HProp := (w) => p(w) && q(w)
+## def Same(p: HProp, q: HProp): LargeProposition := p == q
+## theorem self(p: HProp) ensures Same(p, p) { show p == p by reflexivity }
+## theorem logical(p: HProp, q: HProp)
 ##   ensures Same(sep(p, q), sep(p, q))
+## {
 ##   show Same(sep(p, q), sep(p, q)) by self(sep(p, q))
 ## }
-## proof big() {
+## theorem big()
 ##   ensures forall (P: Proposition) P -> P
+## {
 ##   assume Q: Proposition; assume h: Q; show Q by h
 ## }"
 
-private def logic := "## proof obtainTest(P: Nat -> Proposition) {
+private def logic := "## theorem obtainTest(P: Nat -> Proposition)
 ##   requires h: exists (x: Nat) P(x) && false
 ##   ensures true
+## {
 ##   obtain y, hp from h; show true by hp.right
 ## }
-## proof orTest(P: Proposition) {
+## theorem orTest(P: Proposition)
 ##   requires h: P || P
 ##   ensures P
+## {
 ##   match h { case Left(a) => show P by a; case Right(b) => show P by b }
 ## }
-## proof conj(P: Proposition, Q: Proposition) {
-##   requires h: P && Q; ensures P; show P by h.left
+## theorem conj(P: Proposition, Q: Proposition)
+##   requires h: P && Q; ensures P { show P by h.left
 ## }
-## proof iffSelf(P: Proposition) {
+## theorem iffSelf(P: Proposition)
 ##   ensures P <-> P
+## {
 ##   split { assume h: P; show P by h } { assume k: P; show P by k }
 ## }
-## proof both(P: Proposition, Q: Proposition) {
+## theorem both(P: Proposition, Q: Proposition)
 ##   requires h: P <-> Q; requires l: P; requires r: Q; ensures P && Q
+## {
 ##   split { show P by rewrite [h] } { show Q by rewrite [<- h] }
 ## }
-## proof byCases(n: Nat) {
+## theorem byCases(n: Nat)
 ##   ensures n == n
+## {
 ##   if h: n == 0 { show n == n by reflexivity } else { show n == n by reflexivity }
 ## }
-## proof arithmetic() { ensures 1 + 1 == 2; show 1 + 1 == 2 by decide }
-## proof modular() { ensures U8(255) + 1 == U8(0); show U8(255) + 1 == U8(0) by decide }
-## proof decision() {
+## theorem arithmetic() ensures 1 + 1 == 2 { show 1 + 1 == 2 by decide }
+## theorem modular() ensures U8(255) + 1 == U8(0) { show U8(255) + 1 == U8(0) by decide }
+## theorem decision()
 ##   ensures (0 < 1 && !(2 <= 1)) || false
+## {
 ##   show (0 < 1 && !(2 <= 1)) || false by decide
 ## }"
 
 private def matchesSrc := "## inductive Color { Red, Blue(Nat) }
-## proof multi(b: Bool, x: Option[Nat]) {
+## theorem multi(b: Bool, x: Option[Nat])
 ##   ensures b == b
+## {
 ##   match b, x {
 ##     case true, None => show true == true by reflexivity
 ##     case true, Some(y) => show true == true by reflexivity
@@ -120,72 +135,78 @@ private def matchesSrc := "## inductive Color { Red, Blue(Nat) }
 ##     case false, Some(y) => show false == false by reflexivity
 ##   }
 ## }
-## proof cases(xs: Sequence[Nat]) {
+## theorem cases(xs: Sequence[Nat])
 ##   ensures xs == xs
+## {
 ##   match xs {
 ##     case nil => show nil == nil by reflexivity
 ##     case cons(a, tl) => show cons(a, tl) == cons(a, tl) by reflexivity
 ##   }
 ## }
-## proof color(x: Color) {
+## theorem color(x: Color)
 ##   ensures x == x
+## {
 ##   match x {
 ##     case Red => show Red == Red by reflexivity
 ##     case Blue(i) => show Blue(i) == Blue(i) by reflexivity
 ##   }
 ## }
-## definition sum_nat(xs: Sequence[Nat]) -> Nat {
+## def sum_nat(xs: Sequence[Nat]): Nat :=
 ##   match xs {
 ##     case nil => 0
 ##     case cons(h, t) => h + sum_nat(t)
 ##   }
-## }
-## proof sum_nil() { ensures sum_nat(nil) == 0; show sum_nat(nil) == 0 by reflexivity }"
+## theorem sum_nil() ensures sum_nat(nil) == 0 { show sum_nat(nil) == 0 by reflexivity }"
 
-private def functions := "## definition read[T](xs: Sequence[T]) -> Option[T] { xs.get?(0) }
-## definition edit(xs: Sequence[U64]) -> Sequence[U64] { append(xs.take(2), xs.drop(2)).set(0, U64(1)) }
-## definition flag(xs: Sequence[Bool]) -> Bool { xs[1] && !xs[2] }
-## definition words(x: U16, y: U16) -> U16 { (x << y) % (x / (y >> x)) }
-## definition size(x: Usize) -> Nat { x.toNat }
-## definition first(x: Nat * Proposition) -> Nat { fst(x) }
-## definition second(x: Nat * Proposition) -> Proposition { snd(x) }
-## definition mk(x: Nat, y: Proposition) -> Nat * Proposition { pair(x, y) }
-## definition signedVal(x: I8, y: I16, z: I32, w: I64) -> Int { Int(x) + Int(y) + Int(z) + Int(w) }
-## definition intOps(x: Int, y: Int) -> Int { ((x << y) % y) >> x }
-## definition signedOps(x: I32, y: I32) -> I32 { (x / y) + ((x % y) >> x) }
-## definition condition(x: U64, y: U64) -> U64 { if x <= y && x != y then x else y }"
+private def functions := "## def read[T](xs: Sequence[T]): Option[T] := xs.get?(0)
+## def edit(xs: Sequence[U64]): Sequence[U64] := append(xs.take(2), xs.drop(2)).set(0, U64(1))
+## def flag(xs: Sequence[Bool]): Bool := xs[1] && !xs[2]
+## def words(x: U16, y: U16): U16 := (x << y) % (x / (y >> x))
+## def size(x: Usize): Nat := x.toNat
+## def first(x: Nat * Proposition): Nat := fst(x)
+## def second(x: Nat * Proposition): Proposition := snd(x)
+## def mk(x: Nat, y: Proposition): Nat * Proposition := pair(x, y)
+## def signedVal(x: I8, y: I16, z: I32, w: I64): Int := Int(x) + Int(y) + Int(z) + Int(w)
+## def intOps(x: Int, y: Int): Int := ((x << y) % y) >> x
+## def signedOps(x: I32, y: I32): I32 := (x / y) + ((x % y) >> x)
+## def condition(x: U64, y: U64): U64 := if x <= y && x != y then x else y"
 
-private def comparisons := "## proof unsignedOrder(a: U32, b: U32, c: U32) {
+private def comparisons := "## theorem unsignedOrder(a: U32, b: U32, c: U32)
 ##   requires h: a < b; requires k: b <= c; ensures a < c
+## {
 ##   chain { a < b by h; <= c by k }
 ## }
-## proof signedOrder(a: I32, b: I32, c: I32) {
+## theorem signedOrder(a: I32, b: I32, c: I32)
 ##   requires h: a <= b; requires k: b < c; ensures a < c
+## {
 ##   chain { a <= b by h; < c by k }
 ## }
-## proof intOrder(a: Int, b: Int, c: Int) {
+## theorem intOrder(a: Int, b: Int, c: Int)
 ##   requires h: a < b; requires k: b < c; ensures a < c
+## {
 ##   chain { a < b by h; < c by k }
 ## }
-## proof compound(x: Sequence[Option[Nat * Unit]], y: Sequence[Option[Nat * Unit]]) {
+## theorem compound(x: Sequence[Option[Nat * Unit]], y: Sequence[Option[Nat * Unit]])
 ##   ensures true
+## {
 ##   if h: x == y { show true by decide } else { show true by decide }
 ## }
-## proof implications(a: Int, b: Int) {
+## theorem implications(a: Int, b: Int)
 ##   ensures true
+## {
 ##   if h: (a == b -> a <= b) <-> b >= a { show true by decide } else { show true by decide }
 ## }"
 
-private def extP := "## proof extP(P: Proposition, Q: Proposition) {
-##   requires h: P <-> Q; ensures P == Q; show P == Q by extensionality(h)
+private def extP := "## theorem extP(P: Proposition, Q: Proposition)
+##   requires h: P <-> Q; ensures P == Q { show P == Q by extensionality(h)
 ## }
-## proof uses(P: Proposition) {
-##   requires h: P <-> P; ensures P == P; show P == P by extP(P, P, h)
+## theorem uses(P: Proposition)
+##   requires h: P <-> P; ensures P == P { show P == P by extP(P, P, h)
 ## }"
 
-private def extF := "## proof extF(f: Nat -> Nat) { ensures f == f; show f == f by extensionality }
-## proof extG(f: Nat -> Nat, g: Nat -> Nat) {
-##   requires h: forall (x: Nat) f(x) == g(x); ensures f == g; show f == g by extensionality(h)
+private def extF := "## theorem extF(f: Nat -> Nat) ensures f == f { show f == f by extensionality }
+## theorem extG(f: Nat -> Nat, g: Nat -> Nat)
+##   requires h: forall (x: Nat) f(x) == g(x); ensures f == g { show f == g by extensionality(h)
 ## }"
 
 private def theoremOf (n : String) (p : Term) (pf : CoreProofTerm) : CheckedProof :=
@@ -267,18 +288,18 @@ private def rejected (src : String) : Bool := Id.run do
   let .ok m := checked src | return false
   return (emitDelta m).toOption.isNone
 
-#guard rejected "## proof pending() { ensures false; show false by auto }"
-#guard rejected r#"## proof foreign() { ensures true; extern lean "Foreign.thm" }"#
-#guard rejected r#"## proof hol() { ensures true; extern isabelle "HOL.id" }"#
+#guard rejected "## theorem pending() ensures false { show false by auto }"
+#guard rejected r#"## theorem foreign() ensures true { extern lean "Foreign.thm" }"#
+#guard rejected r#"## theorem hol() ensures true { extern isabelle "HOL.id" }"#
 
 private def invalid (src : String) : Bool := Id.run do
   let .ok m := parse ("package p\n" ++ src) | return false
   return (checkModule m >>= emitDelta).toOption.isNone
 
-#guard invalid "## alias Bad := Sequence[Proposition]"
-#guard invalid "## proposition Small() { forall (P: Proposition) P }"
-#guard invalid "## proof bad() { ensures false; show false by decide }"
-#guard invalid "## proof bad(P: Proposition) { ensures P || !P; show P || !P by LEM(P) }"
+#guard invalid "## def Bad: Type := Sequence[Proposition]"
+#guard invalid "## def Small(): Proposition := forall (P: Proposition) P"
+#guard invalid "## theorem bad() ensures false { show false by decide }"
+#guard invalid "## theorem bad(P: Proposition) ensures P || !P { show P || !P by LEM(P) }"
 
 private def forged (r : Rule) : Bool :=
   let p := truth true
@@ -297,10 +318,11 @@ private def forged (r : Rule) : Bool :=
 
 -- Test closing an `extern lean` proof via `emitStandaloneWithImports`.
 private def importTest : Bool := Id.run do
-  let .ok impMod := checked "## proof ext_id(n: Nat) { ensures n == n; show n == n by reflexivity }" | return false
+  let .ok impMod := checked "## theorem ext_id(n: Nat) ensures n == n { show n == n by reflexivity }" | return false
   let .ok (impBytes, _) := emitDelta impMod | return false
-  let .ok extMod := checked r#"## proof closed_by_import(n: Nat) {
+  let .ok extMod := checked r#"## theorem closed_by_import(n: Nat)
 ##   ensures n == n
+## {
 ##   extern lean "PSTT.Sample.ext_id"
 ## }"# | return false
   let emptyBase := LambekKexp.KexpBuilder.init.finish policyNoAxioms
@@ -337,10 +359,11 @@ def runFrozen : IO Unit := IO.FS.withTempDir fun dir => do
       verify copy lower false
     IO.println s!"{label} passed both frozen kernels ({bytes.size} bytes)"
   -- Also verify `--import-kexp` closing an `extern lean` proof in BOTH frozen kernels!
-  let impMod ← IO.ofExcept (checked "## proof ext_id(n: Nat) { ensures n == n; show n == n by reflexivity }")
+  let impMod ← IO.ofExcept (checked "## theorem ext_id(n: Nat) ensures n == n { show n == n by reflexivity }")
   let (impBytes, _) ← IO.ofExcept (emitDelta impMod)
-  let extMod ← IO.ofExcept (checked r#"## proof closed_by_import(n: Nat) {
+  let extMod ← IO.ofExcept (checked r#"## theorem closed_by_import(n: Nat)
 ##   ensures n == n
+## {
 ##   extern lean "PSTT.Sample.ext_id"
 ## }"#)
   let (closedBytes, fl) ← IO.ofExcept (emitStandaloneWithImports base [impBytes] extMod)

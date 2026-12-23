@@ -6,60 +6,75 @@ import tempfile
 
 from test_pstt_checker import BASE, BIN, LANG, ROOT, source
 
-SAMPLE = """## alias Numbers := Sequence[Nat]
-## definition sum_nat(xs: Numbers) -> Nat {
+SAMPLE = """## def Numbers: Type := Sequence[Nat]
+## def sum_nat(xs: Numbers): Nat :=
 ##     match xs {
 ##         case nil => 0
 ##         case cons(h, t) => h + sum_nat(t)
 ##     }
+## subobject Pos: Type := Nat where (n) => n > 0
+## def HProp: LargeType := WorldPerm -> Proposition
+## def persistent(p: HProp): LargeProposition := forall (w: WorldPerm) p(w) -> p(w)
+## subobject Pers: LargeType := HProp where persistent
+## theorem subtypes(n: Pos, p: Pers)
+##     ensures n.val > 0
+##     ensures persistent(p.val)
+##     ensures Pos.mk(1, decide).val == 1
+## {
+##     extern lean "SampleCert.subtypes"
 ## }
 ## inductive State { Empty, Saved(WorldPerm, PoolMap) }
-## definition save(w: WorldPerm, p: PoolMap) -> State { Saved(w, p) }
-## quotient WP { base WorldPerm; by Eq; equivalence eq_is_equiv }
-## definition wrap(w: WorldPerm) -> WP { WP.mk(w) }
-## quotient Bag[T] { base Sequence[T]; by Permutation[T]; equivalence perm_is_equiv }
-## definition size[T](a: Bag[T]) -> Nat {
-##     Quotient.lift(fn(xs) => xs.len, length_respects, a)
-## }
-## proof size_ok[T](xs: Sequence[T], a: Bag[T]) {
+## def save(w: WorldPerm, p: PoolMap): State := Saved(w, p)
+## quotient WP := WorldPerm by Eq { equivalence eq_is_equiv }
+## def wrap(w: WorldPerm): WP := WP.mk(w)
+## quotient Bag[T] := Sequence[T] by Permutation[T] { equivalence perm_is_equiv }
+## def size[T](a: Bag[T]): Nat :=
+##     Quotient.lift((xs) => xs.len, length_respects, a)
+## theorem size_ok[T](xs: Sequence[T], a: Bag[T])
 ##     ensures size(Bag.mk(xs)) == xs.len
-##     ensures size(a) == Quotient.lift(fn(ys) => ys.len, length_respects, a)
+##     ensures size(a) == Quotient.lift((ys) => ys.len, length_respects, a)
+## {
 ##     extern lean "SampleCert.size_ok"
 ## }
-## definition first[T: Inhabited](xs: Sequence[T]) -> Option[T] { xs.get?(0) }
-## proof poly[T: Inhabited](w: WorldPerm, xs: Sequence[T]) {
+## def first[T: Inhabited](xs: Sequence[T]): Option[T] := xs.get?(0)
+## theorem poly[T: Inhabited](w: WorldPerm, xs: Sequence[T])
 ##     ensures first(xs) == xs.get?(0)
 ##     ensures wrap(w) == WP.mk(w)
+## {
 ##     extern lean "SampleCert.poly"
 ## }
-## proposition Same[T](x: T, y: T) { x == y }
-## proof refl_law[T](x: T) { ensures Same(x, x); show x == x by reflexivity }
-## proof symm_law[T](x: T, y: T) { requires h: Same(x, y); ensures Same(y, x); show y == x by symmetry(h) }
-## proof trans_law[T](x: T, y: T, z: T) {
+## def Same[T](x: T, y: T): Proposition := x == y
+## theorem refl_law[T](x: T) ensures Same(x, x) { show x == x by reflexivity }
+## theorem symm_law[T](x: T, y: T) requires h: Same(x, y); ensures Same(y, x) { show y == x by symmetry(h) }
+## theorem trans_law[T](x: T, y: T, z: T)
 ##     requires h: Same(x, y); requires k: Same(y, z); ensures Same(x, z)
+## {
 ##     chain { x == y by h; == z by k }
 ## }
-## quotient Box[T] {
-##     base T
-##     by Same[T]
+## quotient Box[T] := T by Same[T] {
 ##     reflexive refl_law
 ##     symmetric symm_law
 ##     transitive trans_law
 ## }
-## definition identity[T](x: T) -> T { x }
-## proof respects[T](x: T, y: T) {
-##     requires h: Same(x, y); ensures identity(x) == identity(y); show x == y by h
+## def identity[T](x: T): T := x
+## theorem respects[T](x: T, y: T)
+##     requires h: Same(x, y); ensures identity(x) == identity(y) { show x == y by h
 ## }
-## definition unbox[T](a: Box[T]) -> T { Quotient.lift(identity, respects, a) }
-## proof checked(w: WorldPerm, p: PoolMap, xs: Numbers) {
+## def unbox[T](a: Box[T]): T := Quotient.lift(identity, respects, a)
+## theorem checked(w: WorldPerm, p: PoolMap, xs: Numbers)
 ##     ensures save(w, p) == Saved(w, p)
 ##     ensures unbox(Box.mk(xs)) == xs
 ##     ensures sum_nat(xs) == sum_nat(xs)
+## {
 ##     extern lean "SampleCert.checked"
 ## }
 """
 
 PROOF = """
+theorem SampleCert.subtypes : Sample_VC.subtypes_stmt := by
+  intro WorldPerm n p
+  exact ⟨Subtype.property n, Subtype.property p, rfl⟩
+
 theorem SampleCert.size_ok : Sample_VC.size_ok_stmt := by
   intro T xs a
   exact ⟨rfl, rfl⟩
@@ -94,6 +109,9 @@ def main():
         assert "sorry" not in text and "axiom" not in text
         assert text.index("def PSTT.Sample.Same") < text.index("def PSTT.Sample.Box")
         assert text.index("theorem PSTT.Sample.respects") < text.index("namespace Sample_VC")
+        for name in ("Pos", "Pers"):
+            assert text.index(f"def PSTT.Sample.{name}.mk") < text.index("namespace Sample_VC")
+        assert "def PSTT.Sample.Pers (WorldPerm : Type)" in text
         vc.write_text(text + PROOF)
         run("lake", "env", "lean", "-R", work, "-o", vc.with_suffix(".olean"), vc)
         print("PASS compiled Lean obligations and proof", flush=True)

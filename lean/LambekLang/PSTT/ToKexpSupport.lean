@@ -5,6 +5,12 @@ defined via subtraction. Reduce it to natural order on the two constructors
 so that transitivity does not import extensionality. -/
 namespace LambekLang.PSTT.Support
 
+theorem mapNonempty (A B : Type) (f : A → B) : Nonempty A → Nonempty B
+  | ⟨a⟩ => ⟨f a⟩
+
+theorem prodNonempty (A B : Type) : Nonempty A → Nonempty B → Nonempty (A × B)
+  | ⟨a⟩, ⟨b⟩ => ⟨(a,b)⟩
+
 theorem funExt (A B : Type) (f g : A → B) (h : ∀ x, f x = g x) : f = g :=
   let R (u v : A → B) := ∀ x, u x = v x
   let eval (q : Quot R) (x : A) :=

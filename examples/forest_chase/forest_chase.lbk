@@ -1,11 +1,11 @@
 package forest_chase
 
-## proposition ValidForest(xs: Sequence[U32]) {
+## def ValidForest(xs: Sequence[U32]): Proposition :=
 ##     forall (i: Nat) i < xs.len -> xs[i].toNat < xs.len
-## }
 
-pub fn parent_of(i: U64) -> U32 {
+pub fn parent_of(i: U64) -> U32
     ## ensures result.toNat <= i.toNat
+{
     if i < 16 {
         return U32(i)
     } else {
@@ -13,16 +13,18 @@ pub fn parent_of(i: U64) -> U32 {
     }
 }
 
-pub fn fill_forest(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32]
+pub fn fill_forest(p: Slice@c[U32], n: U64) -> Unit  # m: Memory@c[Unique; U32]
     ## requires n.toNat == value(m).len && ValidForest(value(m))
     ## ensures ValidForest(value(m))
+{
     for j := 0 {  ## invariant j.toNat <= n.toNat && ValidForest(value(m))
                   ## decreases n.toNat - j.toNat
         if j < n {
-            if Some(i) := check_index(j, p) {
+            match check_index(j, p) {
+            case Some(i) =>
                 p[i] = parent_of(j)  # m
-                continue(j + 1)
-            } else {
+                continue(j := j + 1)
+            case None =>
                 return
             }
         } else {
@@ -31,50 +33,54 @@ pub fn fill_forest(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32
     }
 }
 
-pub fn chase_root(p: Slice@c[U32], cur: U64, rem: U64, hops: U64) -> U64 {  # m: Memory@c[Unique; U32]
+pub fn chase_root(p: Slice@c[U32], cur: U64, rem: U64, hops: U64) -> U64  # m: Memory@c[Unique; U32]
     ## requires ValidForest(value(m)) && cur.toNat < value(m).len
     ## ensures ValidForest(value(m))
+{
     for cur := cur, rem := rem, hops := hops {  ## invariant cur.toNat < value(m).len
                                                 ## decreases rem.toNat
         if rem == 0 {
             return cur * 31 + hops
         }
-        if Some(i) := check_index(cur, p) {
+        match check_index(cur, p) {
+        case Some(i) =>
             nxt := U64(p[i])  # m
             if nxt == cur {
                 return cur * 31 + hops
             }
-            continue(nxt, rem - 1, hops + 1)
-        } else {  ## unreachable by auto
+            continue(cur := nxt, rem := rem - 1, hops := hops + 1)
+        case None =>  ## unreachable by auto
             return 0
         }
     }
 }
 
-pub fn sum_roots(p: Slice@c[U32], n: U64) -> U64 {  # m: Memory@c[Unique; U32]
+pub fn sum_roots(p: Slice@c[U32], n: U64) -> U64  # m: Memory@c[Unique; U32]
     ## requires ValidForest(value(m)) && n.toNat == value(m).len
     ## ensures ValidForest(value(m))
+{
     for i := 0, acc := 0 {  ## invariant i.toNat <= n.toNat && ValidForest(value(m))
                             ## decreases n.toNat - i.toNat
         if i < n {
             score := chase_root(p, i, 64, 0)  # m
-            continue(i + 1, acc + score)
+            continue(i := i + 1, acc := acc + score)
         } else {
             return acc
         }
     }
 }
 
-pub fn run_rounds(p: Slice@c[U32], n: U64, rounds: U64) -> U64 {  # m: Memory@c[Unique; U32]
+pub fn run_rounds(p: Slice@c[U32], n: U64, rounds: U64) -> U64  # m: Memory@c[Unique; U32]
     ## requires ValidForest(value(m)) && n.toNat == value(m).len
     ## ensures ValidForest(value(m))
+{
     for rem := rounds, acc := 0 {  ## invariant ValidForest(value(m))
                                    ## decreases rem.toNat
         if rem == 0 {
             return acc
         }
         total := sum_roots(p, n)  # m
-        continue(rem - 1, acc + total)
+        continue(rem := rem - 1, acc := acc + total)
     }
 }
 

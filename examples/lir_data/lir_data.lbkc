@@ -1,6 +1,6 @@
 package lir_data
 
-sig UnaryU64(x: U64) -> (U64)
+sig UnaryU64(x: U64) -> U64
 
 copy pack FnBox by unit slots 1 {
     Fn(f: FnPtr[UnaryU64])
@@ -17,11 +17,11 @@ copy pack EitherU64 by tag slots 1 {
 }
 
 layout Pt align 8 size 16 {
-    x @0 : U64,
-    y @8 : U64,
+    x: U64 at 0,
+    y: U64 at 8,
 }
 
-layout Color align 1 size 1 by tag @0 : U8 {
+layout Color align 1 size 1 by tag U8 at 0 {
     Red = 0 {}
     Green = 1 {}
     Blue = 2 {}
