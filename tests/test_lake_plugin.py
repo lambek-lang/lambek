@@ -191,7 +191,7 @@ name = "DemoProof"
 name = "kernel"
 root = "Kernel"
 """)
-    (project / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n")
+    (project / "lean-toolchain").write_text((ROOT / "lean-toolchain").read_text())
     src = project / "DemoApp.lean"
     src.write_text(DEMO)
     run(*LAKE, "--wfail", "build", "DemoApp", cwd=project)

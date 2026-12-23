@@ -182,6 +182,7 @@ private def literal : LitValue → CoreM FoLit
   | .uint32 v => pure (.uint32 v)
   | .uint64 v => pure (.uint64 v)
   | .str _ => throwError "unsupported runtime String literal"
+  | .byteArray _ => throwError "unsupported runtime ByteArray literal"
   | .usize _ => throwError "unsupported USize literal"
 
 private def ofNat (n : Name) (v : Nat) : CoreM FoLit := do
@@ -206,6 +207,8 @@ private partial def tableLiteral (t : Expr) (code : Code .pure)
   | .let d k =>
     match d.value with
     | .lit (.str str) => tableLiteral t k (nums.insert d.fvarId (.string str)) arrays
+    | .lit (.byteArray bs) =>
+      tableLiteral t k nums (arrays.insert d.fvarId (bs.data.toList.reverse.map FoLit.uint8))
     | .lit l => tableLiteral t k (nums.insert d.fvarId (← literal l)) arrays
     | .const n _ args =>
       match n, variables args with
@@ -427,6 +430,7 @@ private def arenaIntrinsic? (n : Name) : Option Name := Id.run do
   if let some op := intrinsic? n then return some op
   if n == `String.Internal.append then return some `String.append
   if n == `String.toListImpl then return some `String.toList
+  if n == `Nat.reprFast then return some `Nat.repr
   if [`getObjTagNat,`System.Platform.getNumBits,`List.toArray,`outOfBounds,`panicCore,
       `String.Slice.Pattern.Internal.memcmpStr].contains n then
     return some n

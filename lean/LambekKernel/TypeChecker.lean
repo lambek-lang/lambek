@@ -19,6 +19,7 @@ structure TcState where
   storage : TcStorage
   declParams : UInt64
   lenFlags : UInt64
+  magicMask : UInt64
 
 namespace TcState
 
@@ -31,14 +32,34 @@ namespace TcState
 def allowBit : UInt64 := (1 : UInt64) <<< 32
 def eagerBit : UInt64 := (1 : UInt64) <<< 33
 def missedBit : UInt64 := (1 : UInt64) <<< 34
+def specBit : UInt64 := (1 : UInt64) <<< 35
+def specHitBit : UInt64 := (1 : UInt64) <<< 36
+def specClearMask : UInt64 := ~~~(specBit ||| specHitBit ||| ((0xffff : UInt64) <<< 48))
 @[inline] def allowUnsafe (s : TcState) : Bool := s.lenFlags &&& allowBit != 0
 @[inline] def eagerReduce (s : TcState) : Bool := s.lenFlags &&& eagerBit != 0
 @[inline] def missedConst (s : TcState) : Bool := s.lenFlags &&& missedBit != 0
+@[inline] def inSpec (s : TcState) : Bool := s.lenFlags &&& specBit != 0
+@[inline] def specHit (s : TcState) : Bool := s.lenFlags &&& specHitBit != 0
+@[inline] def specBudget (s : TcState) : UInt64 := s.lenFlags >>> 48
+@[inline] def magicEnabled (s : TcState) (slot : UInt32) : Bool :=
+  (s.magicMask &&& ((1 : UInt64) <<< slot.toUInt64)) != 0
 
 def setEager (s : TcState) (on : Bool) : TcState :=
   {s with lenFlags := if on then s.lenFlags ||| eagerBit else s.lenFlags &&& (~~~eagerBit)}
 
-def alloc (nodes aux entries levelNodes limbs : UInt64) : Option TcState :=
+def setSpec (s : TcState) (on hit : Bool) (budget : UInt64) : TcState :=
+  let base := s.lenFlags &&& specClearMask
+  let flags := (if on then specBit else 0) ||| (if hit then specHitBit else 0)
+  {s with lenFlags := base ||| flags ||| ((budget &&& 0xffff) <<< 48)}
+
+def consumeSpec (s : TcState) : TcState × Bool :=
+  if !s.inSpec then (s, true) else
+  if s.specHit then (s, false) else
+  let b := s.specBudget
+  if b == 0 then (s.setSpec true true 0, false) else (s.setSpec true false (b - 1), true)
+
+def alloc (nodes aux entries levelNodes limbs : UInt64) (magicMask : UInt64 := 0xffffffffffffffff) :
+    Option TcState :=
   match LocalArena.alloc nodes aux entries with
   | none => none
   | some a =>
@@ -47,7 +68,7 @@ def alloc (nodes aux entries levelNodes limbs : UInt64) : Option TcState :=
     | some l =>
       match NatArena.alloc limbs with
       | none => a.freeThen (l.words.freeThen none)
-      | some n => some ⟨.live a l n, 0, 0⟩
+      | some n => some ⟨.live a l n, 0, 0, magicMask⟩
 
 def freeThen {α : Type} (s : TcState) (x : α) : α :=
   match s.storage with
@@ -57,18 +78,19 @@ def freeThen {α : Type} (s : TcState) (x : α) : α :=
 def free (s : TcState) : Unit := s.freeThen ()
 
 def reset (s : TcState) : TcState :=
+  let mask := s.magicMask
   match s.storage with
-  | .exhausted => ⟨.exhausted, 0, 0⟩
+  | .exhausted => ⟨.exhausted, 0, 0, mask⟩
   | .live a l n =>
     let a := a.reset
-    if a.isExhausted then a.freeThen (l.words.freeThen (n.limbs.freeThen ⟨.exhausted, 0, 0⟩)) else
+    if a.isExhausted then a.freeThen (l.words.freeThen (n.limbs.freeThen ⟨.exhausted, 0, 0, mask⟩)) else
     -- Retain up to 128 KiB of level pairs and 64 KiB of limbs.
     match Arena.shrinkU64 l.words 16384 (2 * 4096) with
-    | none => a.freeThen (n.limbs.freeThen ⟨.exhausted, 0, 0⟩)
+    | none => a.freeThen (n.limbs.freeThen ⟨.exhausted, 0, 0, mask⟩)
     | some words =>
       match Arena.shrinkU32 n.limbs 16384 2048 with
-      | none => a.freeThen (words.freeThen ⟨.exhausted, 0, 0⟩)
-      | some limbs => ⟨.live a ⟨words⟩ ⟨limbs⟩, 0, 0⟩
+      | none => a.freeThen (words.freeThen ⟨.exhausted, 0, 0, mask⟩)
+      | some limbs => ⟨.live a ⟨words⟩ ⟨limbs⟩, 0, 0, mask⟩
 
 def beginDecl (s : TcState) (idx off len : UInt32) (allow : Bool) : TcState :=
   {s.reset with
@@ -245,7 +267,7 @@ def structEq (v : EnvView) (s : TcState) (x y : UInt32) (fuel : UInt64) : Decisi
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, false)
   | .live a l n =>
-    let (a, r) := exprEqStruct (viewOfEnv v) a x y fuel
+    let (a, n, r) := exprEqStruct (viewOfEnv v) a n x y fuel
     ({s with storage := .live a l n}, r)
 
 def litSmall (s : TcState) (value : UInt64) : Result :=
@@ -290,9 +312,27 @@ def cached (s : TcState) (m : Memo) (e : UInt32) : Result :=
 
 def record (s : TcState) (m : Memo) (e r : UInt32) : Result :=
   if r == NONE_ID then (s, NONE_ID) else
+  if s.specHit then (s, r) else
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, NONE_ID)
   | .live a l n => ({s with storage := .live (a.mapInsert m.table e r.toUInt64) l n}, r)
+
+def startWalk (s : TcState) : TcState :=
+  match s.storage with
+  | .exhausted => {s with storage := .exhausted}
+  | .live a l n => {s with storage := .live a.nextWalkGen l n}
+
+def walkGet (s : TcState) (key : UInt64) : Result :=
+  match s.storage with
+  | .exhausted => ({s with storage := .exhausted}, NONE_ID)
+  | .live a l n =>
+    let (a, x) := a.walkLookup key
+    ({s with storage := .live a l n}, x)
+
+def walkPut (s : TcState) (key : UInt64) (val : UInt32) : TcState :=
+  match s.storage with
+  | .exhausted => {s with storage := .exhausted}
+  | .live a l n => {s with storage := .live (a.walkInsert key val) l n}
 
 -- Normalization repeatedly sees fresh IDs for the same term. Keep the
 -- original ID beside the result in the existing value word. A hash hit
@@ -306,23 +346,24 @@ def cachedWhnf (v : EnvView) (s : TcState) (m : Memo) (e : UInt32) (fuel : UInt6
     let (a, entry) := a.mapLookup m.table h.toUInt32
     let src := highWord entry
     let r := entry.toUInt32
-    let (a, same) := if r == NONE_ID || src == e then (a, true)
-      else exprEqStruct v a src e fuel
+    let (a, n, same) := if r == NONE_ID || src == e then (a, n, true)
+      else exprEqStruct v a n src e fuel
     let hit := if !same then NONE_ID else if src == r then e else r
     ({s with storage := .live a l n}, h.toUInt32, hit)
 
 def recordWhnf (s : TcState) (m : Memo) (hash e r : UInt32) : Result :=
   if r == NONE_ID then (s, NONE_ID) else
+  if s.specHit then (s, r) else
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, NONE_ID)
   | .live a l n => ({s with storage := .live (a.mapInsert m.table hash (packWords r e)) l n}, r)
 
 -- The success set witnesses equality. The failure set only rules out
 -- the same-head argument shortcut, never equality after unfolding.
--- Eager reduction can change that shortcut's outcome, so bypass the
--- failure set in both directions while the eager flag is set.
+-- Eager reduction and budgeted speculation can change that shortcut's
+-- outcome, so bypass the failure set while either flag is set.
 def cachedPair (s : TcState) (success : Bool) (x y : UInt32) : Decision :=
-  if !success && s.eagerReduce then (s, false) else
+  if !success && (s.eagerReduce || s.inSpec) then (s, false) else
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, false)
   | .live a l n =>
@@ -330,7 +371,7 @@ def cachedPair (s : TcState) (success : Bool) (x y : UInt32) : Decision :=
     ({s with storage := .live a l n}, hit)
 
 def recordPair (s : TcState) (success : Bool) (x y : UInt32) (ok : Bool) : Decision :=
-  if success != ok || (!success && s.eagerReduce) then (s, ok) else
+  if success != ok || (!success && (s.eagerReduce || s.inSpec || s.specHit)) then (s, ok) else
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, false)
   | .live a l n =>
@@ -447,6 +488,22 @@ def rememberSubst (key : UInt64) (res : Result) : Result :=
   | .exhausted => ({s with storage := .exhausted}, NONE_ID)
   | .live a l n => ({s with storage := .live (a.walkInsert key r) l n}, r)
 
+def copySummaries (v : EnvView) (s : TcState) (src dst : UInt32) (fuel : UInt64) : TcState :=
+  if fuel = 0 then s else
+  let (s, u) := levelArg v s src 0
+  copySummaries v (putSummary v s dst u) (src+1) (dst+2) (fuel-1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def isIdLevels (v : EnvView) (lparamsOff levelsOff : UInt32) (fuel : UInt64) : Bool :=
+  if _h : fuel = 0 then true else
+  let i := (fuel - 1).toUInt32
+  let lvl := v.readLevel (v.readAuxU32 (levelsOff + i))
+  lvl.tag == LevelTag.param && lvl.a == v.readAuxU32 (lparamsOff + i) &&
+    isIdLevels v lparamsOff levelsOff (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
 def substLeaf (v : EnvView) (s : TcState) (sub : Substitution) (e : UInt32)
     (t : ExprNode) : Result :=
   let key := packWords e 0
@@ -454,12 +511,26 @@ def substLeaf (v : EnvView) (s : TcState) (sub : Substitution) (e : UInt32)
     let (s, u) := substLevel v s sub t.a
     rememberSubst key (if u == t.a then (s, e) else sortExpr v s u)
   else if t.tag == ExprTag.const then
-    if t.c > ID_MASK / 3 then (s, NONE_ID) else
+    if t.b < LOCAL_BIT && t.c == sub.count && t.c > 0 &&
+        isIdLevels v sub.params t.b t.c.toUInt64 then
+      if sub.args < LOCAL_BIT then
+        rememberSubst key (constExpr v s t.a sub.args t.c NONE_ID)
+      else
+        let (s, sumOff) := reserveSlice s (2 * t.c)
+        if sumOff == NONE_ID then (s, NONE_ID) else
+        let s := copySummaries v s sub.args sumOff t.c.toUInt64
+        let (s, r) := constExpr v s t.a sub.args t.c sumOff
+        rememberSubst key (releaseArgs s sumOff (2 * t.c), r)
+    else if t.c > ID_MASK / 3 then (s, NONE_ID) else
     let (s, off) := reserveSlice s (3*t.c)
     if off == NONE_ID then (s, NONE_ID) else
     let (s, changed) := substArgs v s sub t.b off (off+t.c) false t.c.toUInt64
-    if changed == NONE_ID then (s, NONE_ID) else
-    rememberSubst key (if changed != 0 then constExpr v s t.a (LOCAL_BIT ||| off) t.c (off+t.c) else (s, e))
+    if changed == NONE_ID then (releaseArgs s off (3*t.c), NONE_ID) else
+    if changed != 0 then
+      let (s, r) := constExpr v s t.a (LOCAL_BIT ||| off) t.c (off+t.c)
+      rememberSubst key (releaseArgs s (off+t.c) (2*t.c), r)
+    else
+      rememberSubst key (releaseArgs s off (3*t.c), e)
   else (s, e)
 
 abbrev SubstStep := TcState × ExprWalk.Cursor
@@ -601,6 +672,8 @@ def unfoldDefinition (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : 
   | none => (s, e)
   | some d =>
     if d.kind != ConstKind.defn || d.lparamsLen != t.c then (s, e) else
+    let (s, ok) := s.consumeSpec
+    if !ok then (s, NONE_ID) else
     -- Specialization can allocate persistent universe slices. Collect
     -- afterwards so the application spine alone occupies the suffix.
     let (s, hit) := cached s .unfold h
@@ -618,7 +691,17 @@ canonical limb handle. ExprEq.literal compares such handles by identity,
 so a negative structural test still needs the magnitude comparison. -/
 def natValue (v : EnvView) (s : TcState) (t : ExprNode) : TcState × UInt64 :=
   if t.tag != ExprTag.litNat then (s, 0) else
-  if t.e != 0 then (s, packWords t.c t.d) else
+  if t.e == 2 then (s, packWords t.c t.d) else
+  if t.e == 1 then
+    let u := packWords t.c t.d
+    if u < BigNat.bigBit then (s, u) else
+    match s.storage with
+    | .exhausted => ({s with storage := .exhausted}, 0)
+    | .live a l n =>
+      match BigNat.fromU64 n u with
+      | none => a.freeThen (l.words.freeThen ({s with storage := .exhausted}, 0))
+      | some (n, x) => ({s with storage := .live a l n}, x)
+  else
   match s.storage with
   | .exhausted => ({s with storage := .exhausted}, 0)
   | .live a l n =>
@@ -663,10 +746,13 @@ def computeNat (v : EnvView) (s : TcState) (op : UInt32) (x y : UInt64) : Result
     match evalNat n op x y with
     | none => a.freeThen (l.words.freeThen ({s with storage := .exhausted}, NONE_ID))
     | some (n, r) =>
-      if r < BigNat.bigBit then litSmall {s with storage := .live a l n} r else
-      let (n, h) := BigNat.natHash n r
-      let (a, e) := allocExpr a ⟨h &&& 0xffffffff, ExprTag.litNat, 0, 0, r.toUInt32, highWord r, 2⟩
-      ({s with storage := .live a l n}, e)
+      if r < BigNat.bigBit then
+        litSmall {s with storage := .live a l n} r
+      else
+        let (n, lo) := BigNat.low64 n r
+        let h := ExprHeader.mixHash64 3 lo
+        let (a, e) := allocExpr a ⟨h &&& 0xffffffff, ExprTag.litNat, 0, 0, r.toUInt32, highWord r, 2⟩
+        ({s with storage := .live a l n}, e)
 
 def isConst (v : EnvView) (t : ExprNode) (slot : UInt32) : Bool :=
   t.tag == ExprTag.const && t.c == 0 && t.a == v.readWellKnown slot
@@ -765,18 +851,12 @@ def copySlice (s : TcState) (src dst : UInt32) (fuel : UInt64) : TcState :=
 termination_by fuel.toNat
 decreasing_by exact LambekStd.pred64_lt (by assumption)
 
-def copySummaries (v : EnvView) (s : TcState) (src dst : UInt32) (fuel : UInt64) : TcState :=
-  if fuel = 0 then s else
-  let (s, u) := levelArg v s src 0
-  copySummaries v (putSummary v s dst u) (src+1) (dst+2) (fuel-1)
-termination_by fuel.toNat
-decreasing_by exact LambekStd.pred64_lt (by assumption)
-
 def sameLevels (v : EnvView) (s : TcState) (name : UInt32) (t : ExprNode) : Result :=
   if t.b < LOCAL_BIT then constExpr v s name t.b t.c NONE_ID else
   let (s, off) := reserveSlice s (2*t.c)
   if off == NONE_ID then (s, NONE_ID) else
-  constExpr v (copySummaries v s t.b off t.c.toUInt64) name t.b t.c off
+  let (s, r) := constExpr v (copySummaries v s t.b off t.c.toUInt64) name t.b t.c off
+  (releaseArgs s off (2*t.c), r)
 
 def addProjections (v : EnvView) (s : TcState) (name obj i fn : UInt32) (fuel : UInt64) : Result :=
   if fuel = 0 then (s, fn) else
@@ -829,18 +909,21 @@ def applyRule (v : EnvView) (s : TcState) (call : Call) (d : ConstRec)
     let base := d.extraOff
     let r := findRule v f.a (base+5) (v.readInductAux (base+4)).toUInt64
     if r == NONE_ID then (s, call.expr) else
+    let (s, ok) := s.consumeSpec
+    if !ok then (s, NONE_ID) else
     let fields := v.readInductAux (r+1)
     let pre := d.metaB + v.readInductAux (base+1) + v.readInductAux (base+2)
     if fields > count || pre > idx || pre.toUInt64 + fields.toUInt64 > ID_MASK.toUInt64 then
       (s, NONE_ID)
     else
       let num := pre + fields
+      let (s, body) := dropLams v s (v.readInductAux (r+2)) num.toUInt64
+      let (s, rhs) := specialize v s d call.head body fuel
+      if rhs == NONE_ID then (s, NONE_ID) else
       let (s, off) := reserveSlice s num
       if off == NONE_ID then (s, NONE_ID) else
       let s := copySlice s call.off off pre.toUInt64
       let s := copySlice s (args+count-fields) (off+pre) fields.toUInt64
-      let (s, body) := dropLams v s (v.readInductAux (r+2)) num.toUInt64
-      let (s, rhs) := specialize v s d call.head body fuel
       let (s, rhs) := instMany v s rhs off num fuel
       apps v (releaseArgs s off num) rhs (call.off+idx+1) (call.len-idx-1)
   (releaseArgs s args count, res)
@@ -947,19 +1030,28 @@ def isLiteral (t : ExprNode) : Bool :=
   t.tag == ExprTag.litNat || t.tag == ExprTag.litStr || t.tag == ExprTag.litByteArray
 
 def eagerArg (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : Decision :=
+  if !s.magicEnabled WellKnown.eagerReduce then (s, false) else
   let (s, h, n) := spine v s e fuel
   if n != 2 then (s, false) else
   let (s, t) := inspect v s h
   (s, t.tag == ExprTag.const && t.a == v.readWellKnown WellKnown.eagerReduce)
 
 
--- The sealed table also supports the spelling without the final bang.
 def byteArrayGet (v : EnvView) (t : ExprNode) : Bool :=
-  if isConst v t WellKnown.ByteArray_getAsNat then true else
-  let id := v.readName t.a
-  let p := v.bytePoolOff + id.a.toUInt64
-  id.tag == NameTag.str && id.parent == v.readWellKnown WellKnown.ByteArray &&
-    id.b == 9 && v.ro.readU64LE p == 0x74614e7341746567 && v.ro.getByte (p+8) == 33
+  isConst v t WellKnown.ByteArray_getAsNat
+
+def isMagicNatHead (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : Decision :=
+  let (s, h, len) := spine v s e fuel
+  if len == 0 || len > 2 then (s, false) else
+  let (s, t) := inspect v s h
+  if t.tag != ExprTag.const || t.c != 0 then (s, false) else
+  let ok :=
+    (len == 1 && isConst v t WellKnown.ByteArray_size && s.magicEnabled WellKnown.ByteArray_size) ||
+    (len == 2 && byteArrayGet v t && s.magicEnabled WellKnown.ByteArray_getAsNat) ||
+    (let op := natOp v t.a 15
+     op != NONE_ID && s.magicEnabled op &&
+       (if op == WellKnown.Nat_succ then len == 1 else len == 2))
+  (s, ok)
 
 /-- Unfolding resumes at the delta test. Cancelling successors or reducing
 a numeral starts a fresh comparison, including the proof-irrelevance test. -/
@@ -1123,9 +1215,12 @@ def openBinder (v : EnvView) (s : TcState) (top : UInt32) (tel : Telescope) (exp
   else if node.tag == ExprTag.const then inferConstant v s node only fuel
   else if node.tag == ExprTag.fvar then lookupLocal s node.a false
   else if node.tag == ExprTag.litNat then
-    if node.b.toUInt64 > BigNat.maxNatBytes then (s, NONE_ID) else known v s WellKnown.Nat
-  else if node.tag == ExprTag.litStr then known v s WellKnown.String
-  else if node.tag == ExprTag.litByteArray then known v s WellKnown.ByteArray
+    if !s.magicEnabled WellKnown.Nat || node.b.toUInt64 > BigNat.maxNatBytes then (s, NONE_ID)
+    else known v s WellKnown.Nat
+  else if node.tag == ExprTag.litStr then
+    if !s.magicEnabled WellKnown.String then (s, NONE_ID) else known v s WellKnown.String
+  else if node.tag == ExprTag.litByteArray then
+    if !s.magicEnabled WellKnown.ByteArray then (s, NONE_ID) else known v s WellKnown.ByteArray
   else (s, NONE_ID)
 
 @[noinline] def enterNode (v : EnvView) (s : TcState) (top expr : UInt32) (node : ExprNode)
@@ -1278,6 +1373,901 @@ theorem below {bound fuel steps : UInt64} (h : fuel ≤ bound) :
 
 end Work
 
+namespace Whnf
+
+def whnfEnter : UInt32 := 27
+def whnfStep : UInt32 := 28
+def afterCore : UInt32 := 29
+def memoFull : UInt32 := 30
+def coreEnter : UInt32 := 31
+def coreStep : UInt32 := 32
+def memoCore : UInt32 := 33
+def afterProj : UInt32 := 34
+def afterAppHead : UInt32 := 35
+def afterQuot : UInt32 := 36
+def afterRecMajor : UInt32 := 37
+def natTry : UInt32 := 38
+def nat1 : UInt32 := 39
+def nat2a : UInt32 := 40
+def nat2b : UInt32 := 41
+
+@[inline] def packFlags (cr cp single : Bool) : UInt32 :=
+  (if cr then 1 else 0) ||| (if cp then 2 else 0) ||| (if single then 4 else 0)
+
+@[inline] def finishCore (s : TcState) (top e r flags : UInt32) (fuel : UInt64) : Work.Move :=
+  if r == NONE_ID then Work.done s top NONE_ID
+  else if (flags &&& 4) != 0 || r == e then Work.done s top r
+  else if fuel == 0 then Work.done s top NONE_ID
+  else (s, top, {kind := coreStep, fuel := fuel - 1, a := r, b := flags, c := 1})
+
+@[noinline] def unfoldOrDone (v : EnvView) (s : TcState) (top t : UInt32) (fb : Bool)
+    (fuel : UInt64) : Work.Move :=
+  if !fb then Work.done s top t else
+  if fuel == 0 then Work.done s top NONE_ID else
+  let (s, x) := unfoldDefinition v s t fuel
+  if x == NONE_ID then Work.done s top NONE_ID
+  else if x == t then Work.done s top t
+  else (s, top, {kind := whnfStep, fuel := fuel - 1, a := x, b := 1})
+
+/-- Fast irreducibility check for whnfCore: returns 0 if may reduce,
+1 if definitely in whnfCore normal form, 2 on error/fuel exhaustion. -/
+def fastCoreCheck (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : TcState × UInt32 :=
+  let (s, t) := inspect v s e
+  if t.tag == NONE_ID then (s, 2)
+  else if t.tag == ExprTag.mdata || t.tag == ExprTag.letE || t.tag == ExprTag.fvar ||
+      t.tag == ExprTag.proj then (s, 0)
+  else if t.tag == ExprTag.app then
+    let (s, h, len) := spine v s e fuel
+    if h == NONE_ID then (s, 2) else
+    let (s, ht) := inspect v s h
+    if ht.tag != ExprTag.const then (s, 0) else
+    let (s, found) := lookupVisible v s ht.a
+    match found with
+    | none => (s, 1)
+    | some d =>
+      if d.lparamsLen != ht.c then (s, 1)
+      else if d.kind == ConstKind.recursor then (s, 0)
+      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then (s, 0)
+      else (s, 1)
+  else (s, 1)
+
+/-- Fast irreducibility check for full whnf: returns 0 if may reduce,
+1 if definitely in WHNF, 2 on error/fuel exhaustion. -/
+def fastWhnfCheck (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : TcState × UInt32 :=
+  let (s, t) := inspect v s e
+  if t.tag == NONE_ID then (s, 2)
+  else if t.tag == ExprTag.mdata || t.tag == ExprTag.letE || t.tag == ExprTag.fvar ||
+      t.tag == ExprTag.proj then (s, 0)
+  else if t.tag == ExprTag.const then
+    let (s, found) := lookupVisible v s t.a
+    match found with
+    | none => (s, 1)
+    | some d => (s, if d.kind == ConstKind.defn && d.lparamsLen == t.c then 0 else 1)
+  else if t.tag == ExprTag.app then
+    let (s, h, len) := spine v s e fuel
+    if h == NONE_ID then (s, 2) else
+    let (s, ht) := inspect v s h
+    if ht.tag != ExprTag.const then (s, 0) else
+    let (s, found) := lookupVisible v s ht.a
+    match found with
+    | none => (s, 1)
+    | some d =>
+      if d.lparamsLen != ht.c then (s, 1)
+      else if d.kind == ConstKind.defn || d.kind == ConstKind.recursor then (s, 0)
+      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then (s, 0)
+      else if d.kind == ConstKind.ctor && len == 1 && ht.a == v.readWellKnown WellKnown.Nat_succ then (s, 0)
+      else (s, 1)
+  else (s, 1)
+
+@[noinline] def enterWhnf (v : EnvView) (s : TcState) (top e : UInt32) (fuel : UInt64) : Work.Move :=
+  if e == NONE_ID || fuel == 0 then Work.done s top NONE_ID else
+  let (s, st) := fastWhnfCheck v s e fuel
+  if st == 1 then Work.done s top e else
+  if st == 2 then Work.done s top NONE_ID else
+  let (s, hash, hit) := cachedWhnf v s .full e fuel
+  if hit != NONE_ID then Work.done s top hit else
+  Work.descend s top {kind := memoFull, fuel := 0, a := e, b := hash}
+    {kind := whnfStep, fuel := fuel - 1, a := e, b := 0}
+
+@[noinline] def stepWhnf (v : EnvView) (s : TcState) (top e checkCache : UInt32)
+    (fuel : UInt64) : Work.Move :=
+  if e == NONE_ID || fuel == 0 then Work.done s top NONE_ID else
+  let (s, st) := fastWhnfCheck v s e fuel
+  if st == 1 then Work.done s top e else
+  if st == 2 then Work.done s top NONE_ID else
+  let (s, hit) := if checkCache != 0 then
+      let (s, _, h) := cachedWhnf v s .full e fuel
+      (s, h)
+    else (s, NONE_ID)
+  if hit != NONE_ID then Work.done s top hit else
+  let (s, cst) := fastCoreCheck v s e fuel
+  if cst == 2 then Work.done s top NONE_ID else
+  if cst == 1 then (s, top, {kind := natTry, fuel := fuel - 1, a := e, b := 1}) else
+  Work.descend s top {kind := afterCore, fuel := fuel - 1}
+    {kind := coreEnter, fuel := fuel - 1, a := e, b := 0}
+
+@[noinline] def enterCore (v : EnvView) (s : TcState) (top e flags : UInt32)
+    (fuel : UInt64) : Work.Move :=
+  if e == NONE_ID || fuel == 0 then Work.done s top NONE_ID else
+  let (s, cst) := fastCoreCheck v s e fuel
+  if cst == 1 then Work.done s top e else
+  if cst == 2 then Work.done s top NONE_ID else
+  let (s, hash, hit) := cachedWhnf v s .core e fuel
+  if hit != NONE_ID then Work.done s top hit else
+  let next : Work.Job := {kind := coreStep, fuel := fuel - 1, a := e, b := flags &&& 3, c := 0}
+  if (flags &&& 3) != 0 then (s, top, next)
+  else Work.descend s top {kind := memoCore, fuel := 0, a := e, b := hash} next
+
+@[noinline] def stepCore (v : EnvView) (s : TcState) (top e flags checkCache : UInt32)
+    (fuel : UInt64) : Work.Move :=
+  if e == NONE_ID || fuel == 0 then Work.done s top NONE_ID else
+  let (s, hit) := if checkCache != 0 then
+      let (s, _, h) := cachedWhnf v s .core e fuel
+      (s, h)
+    else (s, NONE_ID)
+  if hit != NONE_ID then Work.done s top hit else
+  let (s, t) := inspect v s e
+  if t.tag == ExprTag.mdata then finishCore s top e t.a flags fuel
+  else if t.tag == ExprTag.letE then
+    let (s, r) := inst v s t.d t.c fuel
+    finishCore s top e r flags fuel
+  else if t.tag == ExprTag.fvar then
+    let (s, x) := lookupLocal s t.a true
+    if x == NONE_ID then Work.done s top e else finishCore s top e x flags fuel
+  else if t.tag == ExprTag.proj then
+    let frame : Work.Job := {kind := afterProj, fuel := fuel - 1, a := e, b := flags, c := t.a, d := t.b}
+    let next : Work.Job :=
+      if (flags &&& 2) != 0 then {kind := coreEnter, fuel := fuel - 1, a := t.c, b := flags &&& 3}
+      else {kind := whnfEnter, fuel := fuel - 1, a := t.c}
+    Work.descend s top frame next
+  else if t.tag == ExprTag.app then
+    let (s, h, off, len) := collect v s e fuel
+    if h == NONE_ID then Work.done (releaseArgs s off len) top NONE_ID else
+    let frame : Work.Job :=
+      {kind := afterAppHead, fuel := fuel - 1, a := e, b := flags, c := h, d := off, e := len}
+    let next : Work.Job := {kind := coreEnter, fuel := fuel - 1, a := h, b := flags &&& 3}
+    Work.descend s top frame next
+  else Work.done s top e
+
+@[noinline] def startNat (v : EnvView) (s : TcState) (top e fbFlag : UInt32)
+    (fuel : UInt64) : Work.Move :=
+  let fb := fbFlag != 0
+  if fuel == 0 then Work.done s top NONE_ID else
+  let (s, t) := inspect v s e
+  if t.tag != ExprTag.app then unfoldOrDone v s top e fb fuel else
+  let (s, f) := inspect v s t.a
+  let two := f.tag == ExprTag.app
+  let (s, h) := inspect v s (if two then f.a else t.a)
+  if h.tag != ExprTag.const || h.c != 0 then unfoldOrDone v s top e fb fuel else
+  let (s, found) := lookupVisible v s h.a
+  match found with
+  | none => unfoldOrDone v s top e fb fuel
+  | some _ =>
+    let size := isConst v h WellKnown.ByteArray_size && s.magicEnabled WellKnown.ByteArray_size
+    let byte := byteArrayGet v h && s.magicEnabled WellKnown.ByteArray_getAsNat
+    let op := natOp v h.a 15
+    let op := if op != NONE_ID && s.magicEnabled op then op else NONE_ID
+    if two then
+      if !byte && (op == NONE_ID || op == WellKnown.Nat_succ) then unfoldOrDone v s top e fb fuel else
+      let frame : Work.Job :=
+        {kind := nat2a, fuel := fuel - 1, a := e, b := if byte then 0 else op, c := t.b, d := fbFlag}
+      Work.descend s top frame {kind := whnfEnter, fuel := fuel - 1, a := f.b}
+    else
+      if !size && op != WellKnown.Nat_succ then unfoldOrDone v s top e fb fuel else
+      let frame : Work.Job :=
+        {kind := nat1, fuel := fuel - 1, a := e, b := if size then 0 else 1, c := fbFlag}
+      Work.descend s top frame {kind := whnfEnter, fuel := fuel - 1, a := t.b}
+
+@[noinline] def finishNat1 (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (a : UInt32) : Work.Move :=
+  if a == NONE_ID then Work.done s top NONE_ID else
+  let e := task.a
+  let size := task.b == 0
+  let fb := task.c != 0
+  let (s, x) := inspect v s a
+  if size then
+    if x.tag == ExprTag.litByteArray then
+      let (s, r) := litSmall s x.b.toUInt64
+      Work.done s top r
+    else unfoldOrDone v s top e fb task.fuel
+  else if isNumeral v x then
+    let (s, p) := natValue v s x
+    let (s, r) := computeNat v s WellKnown.Nat_succ p 0
+    Work.done s top r
+  else unfoldOrDone v s top e fb task.fuel
+
+@[noinline] def finishNat2a (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (a : UInt32) : Work.Move :=
+  if a == NONE_ID then Work.done s top NONE_ID else
+  let e := task.a
+  let byte := task.b == 0
+  let fb := task.d != 0
+  let (s, x) := inspect v s a
+  if (if byte then x.tag != ExprTag.litByteArray else !isNumeral v x) then
+    unfoldOrDone v s top e fb task.fuel
+  else if task.fuel == 0 then Work.done s top NONE_ID
+  else
+    let frame : Work.Job :=
+      {kind := nat2b, fuel := task.fuel - 1, a := e, b := task.b, c := a, d := task.d}
+    Work.descend s top frame {kind := whnfEnter, fuel := task.fuel - 1, a := task.c}
+
+@[noinline] def finishNat2b (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (b : UInt32) : Work.Move :=
+  if b == NONE_ID then Work.done s top NONE_ID else
+  let e := task.a
+  let byte := task.b == 0
+  let fb := task.d != 0
+  let (s, y) := inspect v s b
+  if !isNumeral v y then unfoldOrDone v s top e fb task.fuel else
+  let (s, x) := inspect v s task.c
+  let (s, q) := natValue v s y
+  let (s, r) :=
+    if byte then
+      litSmall s (if q < x.b.toUInt64 then (v.ro.getByte (v.bytePoolOff+x.a.toUInt64+q)).toUInt64 else 0)
+    else
+      let (s, p) := natValue v s x
+      computeNat v s task.b p q
+  if r != e || !fb then Work.done s top r else unfoldOrDone v s top e true task.fuel
+
+@[noinline] def finishQuot (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (mk : UInt32) : Work.Move :=
+  let e := task.a
+  let flags := task.b
+  let off := task.c
+  let len := task.d
+  if mk == NONE_ID then Work.done (releaseArgs s off len) top NONE_ID else
+  let (s, h, slen) := spine v s mk task.fuel
+  let (s, t) := inspect v s h
+  if slen != 3 || t.tag != ExprTag.const then Work.done (releaseArgs s off len) top e else
+  let (s, found) := lookupVisible v s t.a
+  match found with
+  | none => Work.done (releaseArgs s off len) top e
+  | some d =>
+    if d.kind != ConstKind.quot || d.metaA != 1 then Work.done (releaseArgs s off len) top e else
+    let (s, ok) := s.consumeSpec
+    if !ok then Work.done (releaseArgs s off len) top NONE_ID else
+    let (s, m) := inspect v s mk
+    let (s, f) := get s (off+3)
+    let (s, r) := app v s f m.b
+    let (s, r) := apps v s r (off+6) (len-6)
+    finishCore (releaseArgs s off len) top e r flags task.fuel
+
+inductive RecPrep where
+  | move (m : Work.Move)
+  | needAppCtor (s : TcState) (ind d : ConstRec) (head : ExprNode) (obj idx : UInt32) (k : Bool)
+  | needRecCtor (s : TcState) (ind d : ConstRec) (head : ExprNode) (m idx : UInt32)
+
+@[noinline] def prepAppHead (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (f : UInt32) (fuel : UInt64) : RecPrep :=
+  let e := task.a
+  let flags := task.b
+  let h := task.c
+  let off := task.d
+  let len := task.e
+  if fuel == 0 || f == NONE_ID then .move (Work.done (releaseArgs s off len) top NONE_ID) else
+  let (s, head) := inspect v s f
+  if head.tag == ExprTag.lam then
+    let (s, r) := beta v s f off len 0 fuel
+    .move (finishCore (releaseArgs s off len) top e r flags fuel)
+  else if h != f then
+    let (s, r) := apps v s f off len
+    .move (finishCore (releaseArgs s off len) top e r flags fuel)
+  else if head.tag != ExprTag.const then .move (Work.done (releaseArgs s off len) top e)
+  else
+    let (s, found) := lookupVisible v s head.a
+    match found with
+    | none => .move (Work.done (releaseArgs s off len) top e)
+    | some d =>
+      if d.lparamsLen != head.c then .move (Work.done (releaseArgs s off len) top e)
+      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then
+        let (s, q) := get s (off+5)
+        let frame : Work.Job :=
+          {kind := afterQuot, fuel := fuel - 1, a := e, b := flags, c := off, d := len}
+        .move (Work.descend s top frame {kind := whnfEnter, fuel := fuel - 1, a := q})
+      else if d.kind == ConstKind.recursor then
+        if d.extraOff.toUInt64 + 5 > v.numInductAux.toUInt64 then
+          .move (Work.done (releaseArgs s off len) top NONE_ID)
+        else
+          let idx := v.readInductAux (d.extraOff+3)
+          let rules := v.readInductAux (d.extraOff+4)
+          if idx >= len || rules == 0 then .move (Work.done (releaseArgs s off len) top e)
+          else if d.extraOff.toUInt64 + 5 + 3*rules.toUInt64 > v.numInductAux.toUInt64 then
+            .move (Work.done (releaseArgs s off len) top NONE_ID)
+          else
+            let (s, foundInd) := lookupVisible v s d.valExprId
+            match foundInd with
+            | none => .move (Work.done (releaseArgs s off len) top e)
+            | some ind =>
+              if ind.kind != ConstKind.induct then .move (Work.done (releaseArgs s off len) top e) else
+              let (s, obj) := get s (off+idx)
+              let k := hasFlag d InductFlags.isK
+              if k || hasFlag ind InductFlags.hasEta then
+                .needAppCtor s ind d head obj idx k
+              else
+                let frame : Work.Job :=
+                  {kind := afterRecMajor, fuel := fuel - 1, a := e, b := flags,
+                   c := f, d := off, e := len, f := idx}
+                let next : Work.Job :=
+                  if (flags &&& 1) != 0 then {kind := coreEnter, fuel := fuel - 1, a := obj, b := flags &&& 3}
+                  else {kind := whnfEnter, fuel := fuel - 1, a := obj}
+                .move (Work.descend s top frame next)
+      else .move (Work.done (releaseArgs s off len) top e)
+
+@[noinline] def prepRecMajor (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (m : UInt32) (fuel : UInt64) : RecPrep :=
+  let e := task.a
+  let flags := task.b
+  let f := task.c
+  let off := task.d
+  let len := task.e
+  let idx := task.f
+  if fuel == 0 || m == NONE_ID then .move (Work.done (releaseArgs s off len) top NONE_ID) else
+  let (s, head) := inspect v s f
+  let (s, foundD) := lookupVisible v s head.a
+  match foundD with
+  | none => .move (Work.done (releaseArgs s off len) top NONE_ID)
+  | some d =>
+    let (s, foundInd) := lookupVisible v s d.valExprId
+    match foundInd with
+    | none => .move (Work.done (releaseArgs s off len) top NONE_ID)
+    | some ind =>
+      let (s, mt) := inspect v s m
+      if mt.tag == ExprTag.litNat then
+        let (s, m) := natLitToConstructor v s mt
+        let (s, r) := applyRule v s ⟨e, head, off, len⟩ d m idx fuel
+        .move (finishCore (releaseArgs s off len) top e r flags fuel)
+      else if hasFlag ind InductFlags.hasEta then
+        .needRecCtor s ind d head m idx
+      else
+        let (s, r) := applyRule v s ⟨e, head, off, len⟩ d m idx fuel
+        .move (finishCore (releaseArgs s off len) top e r flags fuel)
+
+@[noinline] def dispatchPure (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (val : UInt32) (fuel : UInt64) : RecPrep :=
+  if task.kind == memoFull then
+    let (s, r) := recordWhnf s .full task.b task.a val
+    .move (Work.done s top r)
+  else if task.kind == memoCore then
+    let (s, r) := recordWhnf s .core task.b task.a val
+    .move (Work.done s top r)
+  else if task.kind == whnfEnter then .move (enterWhnf v s top task.a fuel)
+  else if task.kind == whnfStep then .move (stepWhnf v s top task.a task.b fuel)
+  else if task.kind == afterCore then
+    .move (if val == NONE_ID then Work.done s top NONE_ID else startNat v s top val 1 fuel)
+  else if task.kind == natTry then .move (startNat v s top task.a task.b fuel)
+  else if task.kind == nat1 then .move (finishNat1 v s top task val)
+  else if task.kind == nat2a then .move (finishNat2a v s top task val)
+  else if task.kind == nat2b then .move (finishNat2b v s top task val)
+  else if task.kind == coreEnter then .move (enterCore v s top task.a task.b fuel)
+  else if task.kind == coreStep then .move (stepCore v s top task.a task.b task.c fuel)
+  else if task.kind == afterProj then
+    if val == NONE_ID then .move (Work.done s top NONE_ID) else
+    let (s, r) := projection v s task.a val task.c task.d fuel
+    .move (finishCore s top task.a r task.b fuel)
+  else if task.kind == afterQuot then .move (finishQuot v s top task val)
+  else if task.kind == afterAppHead then prepAppHead v s top task val fuel
+  else if task.kind == afterRecMajor then prepRecMajor v s top task val fuel
+  else .move (Work.done s NONE_ID NONE_ID)
+
+end Whnf
+
+/- Scoped Cheney copying compaction for local `ExprNode`s allocated above a
+`runTc` entry high-water mark `gcBase`. All external `ExprId`s on the caller's
+stack have index `< gcBase` and never move; all live roots `>= gcBase` live in
+`(job, top, locals[localsBase..])`. Advisory caches in `slab` are invalidated
+in O(1) by advancing `consGen` and `cacheGen`. -/
+namespace RegionGc
+
+def disabled : UInt64 := 0xffffffffffffffff
+def threshold : UInt64 := 4194304 -- 4M nodes = 128 MiB
+def memoSoftCap : UInt64 := 524288 * 4 -- 512K nodes = 16 MiB soft cap for Memo.full/unfold
+
+@[noinline] def mark (s : TcState) : TcState × UInt64 × UInt32 :=
+  match s.storage with
+  | .exhausted => ({s with storage := .exhausted}, disabled, 0)
+  | .live arena levels nats =>
+    match arena.storage with
+    | .exhausted => ({s with storage := .live LocalArena.exhausted levels nats}, disabled, 0)
+    | .live w u l slab =>
+      let gb := (w.len >>> 2).toUInt32
+      let lb := l.len.toUInt32
+      let gn := gb + threshold.toUInt32
+      let arena := {arena with storage := LocalArena.rejoin w u l slab}
+      ({s with storage := .live arena levels nats}, packWords gb lb, gn)
+
+@[inline] def hasA (k : UInt32) : Bool :=
+  if k <= 2 then true
+  else if k >= 12 && k <= 26 then k != 16
+  else if k >= 27 && k <= 41 then k != 29
+  else false
+
+@[inline] def hasB (k : UInt32) : Bool :=
+  if k >= 12 && k <= 26 then k != 16 else false
+
+@[inline] def hasC (k : UInt32) : Bool :=
+  if k >= 5 && k <= 7 then true
+  else if k == 35 || k == 37 then true
+  else k == 40 || k == 41
+
+@[inline] def hasD (k : UInt32) : Bool :=
+  if k == 6 then true else k >= 8 && k <= 11
+
+@[inline] def hasF (k : UInt32) : Bool :=
+  if k == 9 || k == 10 then true else k == 21
+
+@[inline] def hasG (k : UInt32) : Bool :=
+  k == 9 || k == 10
+
+inductive CopyRes where
+  | ok (w : LinU64Vec) (fwd : LinU32Buf) (dst : LinU64Vec) (id : UInt32)
+  | fail (w : LinU64Vec)
+
+@[noinline] def CopyRes.okOf (w : LinU64Vec) (fwd : LinU32Buf) (dst : LinU64Vec) (id : UInt32) : CopyRes :=
+  .ok w fwd dst id
+
+@[noinline] def CopyRes.failOf (w : LinU64Vec) : CopyRes := .fail w
+
+inductive TraceRes where
+  | ok (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf) (dst : LinU64Vec)
+  | fail (w : LinU64Vec) (u : LinU32Vec)
+
+@[noinline] def TraceRes.okOf (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf) (dst : LinU64Vec) : TraceRes :=
+  .ok w u fwd dst
+
+@[noinline] def TraceRes.failOf (w : LinU64Vec) (u : LinU32Vec) : TraceRes := .fail w u
+
+def copyId (gcBase : UInt64) (w : LinU64Vec) (fwd : LinU32Buf) (dst : LinU64Vec) (id : UInt32) : CopyRes :=
+  if id == NONE_ID || id < LOCAL_BIT then .okOf w fwd dst id else
+  let idx := (id &&& ID_MASK).toUInt64
+  if idx < gcBase then .okOf w fwd dst id else
+  let rel := idx - gcBase
+  if rel >= fwd.len then .okOf w fwd dst id else
+  let entry := fwd.get rel
+  if entry != 0 then
+    .okOf w fwd dst (LOCAL_BIT ||| (gcBase.toUInt32 + entry - 1))
+  else
+    let newRel := (dst.len >>> 2).toUInt32
+    match LocalArena.ensureWords dst 4 with
+    | none => fwd.freeThen (.failOf w)
+    | some dst =>
+      let p := idx * 4
+      let dst := (((dst.push (w.get p)).push (w.get (p + 1))).push (w.get (p + 2))).push (w.get (p + 3))
+      let fwd := fwd.set rel (newRel + 1)
+      .okOf w fwd dst (LOCAL_BIT ||| (gcBase.toUInt32 + newRel))
+
+def traceOpt (gcBase : UInt64) (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (cond : Bool) (id : UInt32) : TraceRes :=
+  if !cond then .okOf w u fwd dst else
+  match copyId gcBase w fwd dst id with
+  | .fail w => .failOf w u
+  | .ok w fwd dst _ => .okOf w u fwd dst
+
+def traceSlice (gcBase : UInt64) (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (off fuel : UInt64) : TraceRes :=
+  if _h : fuel = 0 then .okOf w u fwd dst else
+  if off >= u.len then .okOf w u fwd dst else
+  match copyId gcBase w fwd dst (u.get off) with
+  | .fail w => .failOf w u
+  | .ok w fwd dst _ => traceSlice gcBase w u fwd dst (off + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def traceLocals (gcBase : UInt64) (w : LinU64Vec) (l : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (off fuel : UInt64) : TraceRes :=
+  if _h : fuel = 0 then .okOf w l fwd dst else
+  if off + 3 >= l.len then .okOf w l fwd dst else
+  match copyId gcBase w fwd dst (l.get (off + 2)) with
+  | .fail w => .failOf w l
+  | .ok w fwd dst _ =>
+    match copyId gcBase w fwd dst (l.get (off + 3)) with
+    | .fail w => .failOf w l
+    | .ok w fwd dst _ => traceLocals gcBase w l fwd dst (off + 4) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def traceJobSlices (gcBase : UInt64) (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (k a b c d e : UInt32) : TraceRes :=
+  if k == Work.head || k == Work.argument then
+    traceSlice gcBase w u fwd dst a.toUInt64 b.toUInt64
+  else if k >= Work.telescope && k <= Work.body then
+    match traceSlice gcBase w u fwd dst a.toUInt64 e.toUInt64 with
+    | .fail w u => .failOf w u
+    | .ok w u fwd dst =>
+      if c != ExprTag.forallE then
+        traceSlice gcBase w u fwd dst (a.toUInt64 + 2 * b.toUInt64) e.toUInt64
+      else .okOf w u fwd dst
+  else if k == Work.args then
+    match traceSlice gcBase w u fwd dst a.toUInt64 c.toUInt64 with
+    | .fail w u => .failOf w u
+    | .ok w u fwd dst => traceSlice gcBase w u fwd dst b.toUInt64 c.toUInt64
+  else if k == Work.binding || k == Work.bindNext then
+    traceSlice gcBase w u fwd dst d.toUInt64 e.toUInt64
+  else if k == Whnf.afterAppHead || k == Whnf.afterRecMajor then
+    traceSlice gcBase w u fwd dst d.toUInt64 e.toUInt64
+  else if k == Whnf.afterQuot then
+    traceSlice gcBase w u fwd dst c.toUInt64 d.toUInt64
+  else .okOf w u fwd dst
+
+def traceFields (gcBase : UInt64) (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (k a b c d e f g : UInt32) : TraceRes :=
+  if k > 41 then fwd.freeThen (dst.freeThen (.failOf w u)) else
+  match traceOpt gcBase w u fwd dst (hasA k) a with
+  | .fail w u => .failOf w u
+  | .ok w u fwd dst =>
+    match traceOpt gcBase w u fwd dst (hasB k) b with
+    | .fail w u => .failOf w u
+    | .ok w u fwd dst =>
+      match traceOpt gcBase w u fwd dst (hasC k) c with
+      | .fail w u => .failOf w u
+      | .ok w u fwd dst =>
+        match traceOpt gcBase w u fwd dst (hasD k) d with
+        | .fail w u => .failOf w u
+        | .ok w u fwd dst =>
+          match traceOpt gcBase w u fwd dst (hasF k) f with
+          | .fail w u => .failOf w u
+          | .ok w u fwd dst =>
+            match traceOpt gcBase w u fwd dst (hasG k) g with
+            | .fail w u => .failOf w u
+            | .ok w u fwd dst =>
+              traceJobSlices gcBase w u fwd dst k a b c d e
+
+def traceFrames (gcBase : UInt64) (w : LinU64Vec) (u : LinU32Vec) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (ptr : UInt32) (fuel : UInt64) : TraceRes :=
+  if ptr == NONE_ID then .okOf w u fwd dst else
+  if _h : fuel = 0 then fwd.freeThen (dst.freeThen (.failOf w u)) else
+  let pos := ptr.toUInt64
+  if pos + 10 >= u.len then fwd.freeThen (dst.freeThen (.failOf w u)) else
+  let prev := u.get pos
+  let k := u.get (pos + 1)
+  let a := u.get (pos + 4)
+  let b := u.get (pos + 5)
+  let c := u.get (pos + 6)
+  let d := u.get (pos + 7)
+  let e := u.get (pos + 8)
+  let f := u.get (pos + 9)
+  let g := u.get (pos + 10)
+  match traceFields gcBase w u fwd dst k a b c d e f g with
+  | .fail w u => .failOf w u
+  | .ok w u fwd dst => traceFrames gcBase w u fwd dst prev (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def scanNode (gcBase : UInt64) (w : LinU64Vec) (fwd : LinU32Buf) (dst : LinU64Vec)
+    (scan : UInt64) : CopyRes :=
+  let x := dst.get (scan + 1)
+  let y := dst.get (scan + 2)
+  let z := dst.get (scan + 3)
+  let tag := x.toUInt32
+  let a := highWord x
+  let b := y.toUInt32
+  let c := highWord y
+  let d := z.toUInt32
+  let e := highWord z
+  if tag == ExprTag.app then
+    match copyId gcBase w fwd dst a with
+    | .fail w => .failOf w
+    | .ok w fwd dst a' =>
+      match copyId gcBase w fwd dst b with
+      | .fail w => .failOf w
+      | .ok w fwd dst b' =>
+        let dst := (dst.set (scan + 1) (packWords tag a')).set (scan + 2) (packWords b' c)
+        .okOf w fwd dst 0
+  else if tag == ExprTag.lam || tag == ExprTag.forallE then
+    match copyId gcBase w fwd dst c with
+    | .fail w => .failOf w
+    | .ok w fwd dst c' =>
+      match copyId gcBase w fwd dst d with
+      | .fail w => .failOf w
+      | .ok w fwd dst d' =>
+        let dst := (dst.set (scan + 2) (packWords b c')).set (scan + 3) (packWords d' e)
+        .okOf w fwd dst 0
+  else if tag == ExprTag.letE then
+    match copyId gcBase w fwd dst b with
+    | .fail w => .failOf w
+    | .ok w fwd dst b' =>
+      match copyId gcBase w fwd dst c with
+      | .fail w => .failOf w
+      | .ok w fwd dst c' =>
+        match copyId gcBase w fwd dst d with
+        | .fail w => .failOf w
+        | .ok w fwd dst d' =>
+          let dst := (dst.set (scan + 2) (packWords b' c')).set (scan + 3) (packWords d' e)
+          .okOf w fwd dst 0
+  else if tag == ExprTag.mdata then
+    match copyId gcBase w fwd dst a with
+    | .fail w => .failOf w
+    | .ok w fwd dst a' =>
+      let dst := dst.set (scan + 1) (packWords tag a')
+      .okOf w fwd dst 0
+  else if tag == ExprTag.proj then
+    match copyId gcBase w fwd dst c with
+    | .fail w => .failOf w
+    | .ok w fwd dst c' =>
+      let dst := dst.set (scan + 2) (packWords b c')
+      .okOf w fwd dst 0
+  else .okOf w fwd dst 0
+
+def cheney (gcBase : UInt64) (w : LinU64Vec) (fwd : LinU32Buf) (dst : LinU64Vec)
+    (scan fuel : UInt64) : CopyRes :=
+  if scan >= dst.len then .okOf w fwd dst 0 else
+  if _h : fuel = 0 then fwd.freeThen (dst.freeThen (.failOf w)) else
+  match scanNode gcBase w fwd dst scan with
+  | .fail w => .failOf w
+  | .ok w fwd dst _ => cheney gcBase w fwd dst (scan + 4) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+@[inline] def remapOne (gcBase : UInt64) (fwd : LinU32Buf) (cond : Bool) (id : UInt32) :
+    LinU32Buf × UInt32 :=
+  if !cond || id == NONE_ID || id < LOCAL_BIT then (fwd, id) else
+  let idx := (id &&& ID_MASK).toUInt64
+  if idx < gcBase then (fwd, id) else
+  let rel := idx - gcBase
+  if rel >= fwd.len then (fwd, id) else
+  let entry := fwd.get rel
+  (fwd, if entry == 0 then id else LOCAL_BIT ||| (gcBase.toUInt32 + entry - 1))
+
+def remapSlice (gcBase : UInt64) (fwd : LinU32Buf) (u : LinU32Vec) (off fuel : UInt64) :
+    LinU32Buf × LinU32Vec :=
+  if _h : fuel = 0 then (fwd, u) else
+  if off >= u.len then (fwd, u) else
+  let (fwd, id') := remapOne gcBase fwd true (u.get off)
+  remapSlice gcBase fwd (u.set off id') (off + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+@[noinline] def pairBU (fwd : LinU32Buf) (u : LinU32Vec) : LinU32Buf × LinU32Vec := (fwd, u)
+
+def remapJobSlices (gcBase : UInt64) (fwd : LinU32Buf) (u : LinU32Vec)
+    (k a b c d e : UInt32) : LinU32Buf × LinU32Vec :=
+  if k == Work.head || k == Work.argument then
+    remapSlice gcBase fwd u a.toUInt64 b.toUInt64
+  else if k >= Work.telescope && k <= Work.body then
+    let (fwd, u) := remapSlice gcBase fwd u a.toUInt64 e.toUInt64
+    if c != ExprTag.forallE then
+      remapSlice gcBase fwd u (a.toUInt64 + 2 * b.toUInt64) e.toUInt64
+    else pairBU fwd u
+  else if k == Work.args then
+    let (fwd, u) := remapSlice gcBase fwd u a.toUInt64 c.toUInt64
+    remapSlice gcBase fwd u b.toUInt64 c.toUInt64
+  else if k == Work.binding || k == Work.bindNext then
+    remapSlice gcBase fwd u d.toUInt64 e.toUInt64
+  else if k == Whnf.afterAppHead || k == Whnf.afterRecMajor then
+    remapSlice gcBase fwd u d.toUInt64 e.toUInt64
+  else if k == Whnf.afterQuot then
+    remapSlice gcBase fwd u c.toUInt64 d.toUInt64
+  else pairBU fwd u
+
+def remapJob (gcBase : UInt64) (fwd : LinU32Buf) (u : LinU32Vec) (j : Work.Job) :
+    LinU32Buf × LinU32Vec × Work.Job :=
+  let k := j.kind
+  let (fwd, a) := remapOne gcBase fwd (hasA k) j.a
+  let (fwd, b) := remapOne gcBase fwd (hasB k) j.b
+  let (fwd, c) := remapOne gcBase fwd (hasC k) j.c
+  let (fwd, d) := remapOne gcBase fwd (hasD k) j.d
+  let (fwd, f) := remapOne gcBase fwd (hasF k) j.f
+  let (fwd, g) := remapOne gcBase fwd (hasG k) j.g
+  let (fwd, u) := remapJobSlices gcBase fwd u k j.a j.b j.c j.d j.e
+  (fwd, u, {j with a, b, c, d, f, g})
+
+def remapFrames (gcBase : UInt64) (fwd : LinU32Buf) (u : LinU32Vec) (ptr : UInt32)
+    (fuel : UInt64) : LinU32Buf × LinU32Vec :=
+  if ptr == NONE_ID then (fwd, u) else
+  if _h : fuel = 0 then (fwd, u) else
+  let pos := ptr.toUInt64
+  if pos + 10 >= u.len then (fwd, u) else
+  let prev := u.get pos
+  let k := u.get (pos + 1)
+  let a0 := u.get (pos + 4)
+  let b0 := u.get (pos + 5)
+  let c0 := u.get (pos + 6)
+  let d0 := u.get (pos + 7)
+  let e0 := u.get (pos + 8)
+  let f0 := u.get (pos + 9)
+  let g0 := u.get (pos + 10)
+  let (fwd, a) := remapOne gcBase fwd (hasA k) a0
+  let (fwd, b) := remapOne gcBase fwd (hasB k) b0
+  let (fwd, c) := remapOne gcBase fwd (hasC k) c0
+  let (fwd, d) := remapOne gcBase fwd (hasD k) d0
+  let (fwd, f) := remapOne gcBase fwd (hasF k) f0
+  let (fwd, g) := remapOne gcBase fwd (hasG k) g0
+  let u := (((((u.set (pos + 4) a).set (pos + 5) b).set (pos + 6) c).set (pos + 7) d).set (pos + 9) f).set (pos + 10) g
+  let (fwd, u) := remapJobSlices gcBase fwd u k a0 b0 c0 d0 e0
+  remapFrames gcBase fwd u prev (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def remapLocals (gcBase : UInt64) (fwd : LinU32Buf) (l : LinU32Vec) (off fuel : UInt64) :
+    LinU32Buf × LinU32Vec :=
+  if _h : fuel = 0 then (fwd, l) else
+  if off + 3 >= l.len then (fwd, l) else
+  let (fwd, ty) := remapOne gcBase fwd true (l.get (off + 2))
+  let (fwd, val) := remapOne gcBase fwd true (l.get (off + 3))
+  remapLocals gcBase fwd ((l.set (off + 2) ty).set (off + 3) val) (off + 4) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def copyBack (w dst : LinU64Vec) (dstOff srcOff fuel : UInt64) : LinU64Vec × LinU64Vec :=
+  if _h : fuel = 0 then (w, dst) else
+  copyBack (w.set dstOff (dst.get srcOff)) dst (dstOff + 1) (srcOff + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+inductive SlabTraceRes where
+  | ok (w : LinU64Vec) (slab : LinU64Buf) (fwd : LinU32Buf) (dst : LinU64Vec)
+  | fail (w : LinU64Vec) (slab : LinU64Buf)
+
+@[noinline] def SlabTraceRes.okOf (w : LinU64Vec) (slab : LinU64Buf) (fwd : LinU32Buf)
+    (dst : LinU64Vec) : SlabTraceRes :=
+  .ok w slab fwd dst
+
+@[noinline] def SlabTraceRes.failOf (w : LinU64Vec) (slab : LinU64Buf) : SlabTraceRes :=
+  .fail w slab
+
+def traceSlabMemo (gcBase : UInt64) (w : LinU64Vec) (slab : LinU64Buf) (fwd : LinU32Buf)
+    (dst : LinU64Vec) (oldMg : UInt32) (table : UInt64) (i fuel nNew : UInt64) : SlabTraceRes :=
+  if _h : fuel = 0 then .okOf w slab fwd dst else
+  if dst.len >= memoSoftCap then .okOf w slab fwd dst else
+  let p := 2 * Arena.cacheN * table + 2 * i
+  let k := slab.get p
+  if highWord k != oldMg then traceSlabMemo gcBase w slab fwd dst oldMg table (i + 1) (fuel - 1) nNew else
+  let val := slab.get (p + 1)
+  let e := if table == 3 then highWord val else k.toUInt32
+  let r := val.toUInt32
+  if table == 3 && e == r then traceSlabMemo gcBase w slab fwd dst oldMg table (i + 1) (fuel - 1) nNew else
+  let scan0 := dst.len
+  match copyId gcBase w fwd dst e with
+  | .fail w => .failOf w slab
+  | .ok w fwd dst _ =>
+    match copyId gcBase w fwd dst r with
+    | .fail w => .failOf w slab
+    | .ok w fwd dst _ =>
+      match cheney gcBase w fwd dst scan0 (nNew + 1) with
+      | .fail w => .failOf w slab
+      | .ok w fwd dst _ => traceSlabMemo gcBase w slab fwd dst oldMg table (i + 1) (fuel - 1) nNew
+termination_by fuel.toNat
+decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+
+@[inline] def isLive (gcBase : UInt64) (fwd : LinU32Buf) (id : UInt32) : LinU32Buf × Bool :=
+  if id == NONE_ID || id < LOCAL_BIT then (fwd, true) else
+  let idx := (id &&& ID_MASK).toUInt64
+  if idx < gcBase then (fwd, true) else
+  let rel := idx - gcBase
+  (fwd, rel < fwd.len && fwd.get rel != 0)
+
+def remapSlabMemo (gcBase : UInt64) (fwd : LinU32Buf) (slab : LinU64Buf)
+    (oldMg newMg : UInt32) (table i fuel : UInt64) : LinU32Buf × LinU64Buf :=
+  if _h : fuel = 0 then (fwd, slab) else
+  let p := 2 * Arena.cacheN * table + 2 * i
+  let k := slab.get p
+  if highWord k != oldMg then remapSlabMemo gcBase fwd slab oldMg newMg table (i + 1) (fuel - 1) else
+  let val := slab.get (p + 1)
+  let e := if table == 3 then highWord val else k.toUInt32
+  let r := val.toUInt32
+  let (fwd, liveE) := isLive gcBase fwd e
+  let (fwd, liveR) := isLive gcBase fwd r
+  if !liveE || !liveR then remapSlabMemo gcBase fwd slab oldMg newMg table (i + 1) (fuel - 1) else
+  let (fwd, e') := remapOne gcBase fwd true e
+  let (fwd, r') := remapOne gcBase fwd true r
+  let nk := packWords (if table == 3 then k.toUInt32 else e') newMg
+  let nv := if table == 3 then packWords r' e' else r'.toUInt64
+  let (slab, slot) := Arena.mapSlot slab table nk
+  let slab := (slab.set slot nk).set (slot + 1) nv
+  remapSlabMemo gcBase fwd slab oldMg newMg table (i + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+
+def reseedCons (gcBase : UInt64) (dst : LinU64Vec) (slab : LinU64Buf) (cg : UInt32)
+    (idx fuel : UInt64) : LinU64Vec × LinU64Buf :=
+  if _h : fuel = 0 then (dst, slab) else
+  let p := idx * 4
+  let hdr := dst.get p
+  let x := dst.get (p + 1)
+  let y := dst.get (p + 2)
+  let tag := x.toUInt32
+  let b := y.toUInt32
+  let slab :=
+    if !(tag == ExprTag.const && b >= LOCAL_BIT) then
+      let slot := Arena.consBase + ((hdr.toUInt32 ^^^ (tag * 0x9e3779b1)).toUInt64 &&& (Arena.consN - 1))
+      slab.set slot (packWords (gcBase.toUInt32 + idx.toUInt32) cg)
+    else slab
+  reseedCons gcBase dst slab cg (idx + 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+@[noinline] def maybeCompact (s : TcState) (top : UInt32) (job : Work.Job)
+    (gcMarks : UInt64) (gcNext : UInt32) : TcState × Work.Job × UInt32 :=
+  let gcBase := gcMarks.toUInt32.toUInt64
+  let localsBase := (highWord gcMarks).toUInt64
+  match s.storage with
+  | .exhausted => ({s with storage := .exhausted}, job, gcNext)
+  | .live arena levels nats =>
+    match arena.storage with
+    | .exhausted => ({s with storage := .live LocalArena.exhausted levels nats}, job, gcNext)
+    | .live w u l slab =>
+      let curNodes := w.len >>> 2
+      if curNodes < gcNext.toUInt64 || curNodes <= gcBase then
+        let arena := {arena with storage := LocalArena.rejoin w u l slab}
+        ({s with storage := .live arena levels nats}, job, gcNext)
+      else
+        let nNew := curNodes - gcBase
+        match LinU32Buf.allocTag 50 nNew with
+        | none =>
+          let arena := {arena with storage := LocalArena.rejoin w u l slab}
+          ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+        | some fwd =>
+          match LinU64Vec.allocTag 51 (65536 * 4) with
+          | none =>
+            let arena := {arena with storage := LocalArena.rejoin w u l slab}
+            fwd.freeThen ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+          | some dst =>
+            -- Phase 1: trace all hard roots (job, stack frames, locals[localsBase..]) read-only on w/u/l
+            match traceFields gcBase w u fwd dst job.kind job.a job.b job.c job.d job.e job.f job.g with
+            | .fail w u =>
+              let arena := {arena with storage := LocalArena.rejoin w u l slab}
+              ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+            | .ok w u fwd dst =>
+              let frameFuel := u.len / 11 + 1
+              match traceFrames gcBase w u fwd dst top frameFuel with
+              | .fail w u =>
+                let arena := {arena with storage := LocalArena.rejoin w u l slab}
+                ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+              | .ok w u fwd dst =>
+                let locFuel := if l.len > localsBase then (l.len - localsBase) >>> 2 else 0
+                match traceLocals gcBase w l fwd dst localsBase locFuel with
+                | .fail w l =>
+                  let arena := {arena with storage := LocalArena.rejoin w u l slab}
+                  ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+                | .ok w l fwd dst =>
+                  -- Phase 2a: Cheney BFS over hard roots
+                  match cheney gcBase w fwd dst 0 (nNew + 1) with
+                  | .fail w =>
+                    let arena := {arena with storage := LocalArena.rejoin w u l slab}
+                    ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+                  | .ok w fwd dst _ =>
+                    -- Phase 2b: soft-root retention for Memo.full (table 3, e != r) and Memo.unfold (table 4)
+                    let oldMg := arena.cacheGen
+                    let oldCg := arena.consGen
+                    let keepMemo := oldMg + 1 != 0 && oldCg + 1 != 0
+                    let softRes : SlabTraceRes :=
+                      if keepMemo then
+                        match traceSlabMemo gcBase w slab fwd dst oldMg 3 0 Arena.cacheN nNew with
+                        | .fail w slab => SlabTraceRes.failOf w slab
+                        | .ok w slab fwd dst =>
+                          traceSlabMemo gcBase w slab fwd dst oldMg 4 0 Arena.cacheN nNew
+                      else SlabTraceRes.okOf w slab fwd dst
+                    match softRes with
+                    | .fail w slab =>
+                      let arena := {arena with storage := LocalArena.rejoin w u l slab}
+                      ({s with storage := .live arena levels nats}, job, (curNodes + threshold).toUInt32)
+                    | .ok w slab fwd dst =>
+                      -- Phase 3: infallible commit
+                      let liveWords := dst.len
+                      let liveNodes := liveWords >>> 2
+                      let (w, dst) := copyBack w dst (gcBase * 4) 0 liveWords
+                      let w := w.truncate (gcBase * 4 + liveWords)
+                      let (fwd, u, job') := remapJob gcBase fwd u job
+                      let (fwd, u) := remapFrames gcBase fwd u top frameFuel
+                      let (fwd, l) := remapLocals gcBase fwd l localsBase locFuel
+                      let (fwd, dst, slab, cg, mg) :=
+                        if keepMemo then
+                          let cg := oldCg + 1
+                          let mg := oldMg + 1
+                          let (fwd, slab) := remapSlabMemo gcBase fwd slab oldMg mg 3 0 Arena.cacheN
+                          let (fwd, slab) := remapSlabMemo gcBase fwd slab oldMg mg 4 0 Arena.cacheN
+                          let (dst, slab) := reseedCons gcBase dst slab cg 0 liveNodes
+                          (fwd, dst, slab, cg, mg)
+                        else
+                          let (slab, cg) := LocalArena.advance slab oldCg
+                          let (slab, mg) := LocalArena.advance slab oldMg
+                          (fwd, dst, slab, cg, mg)
+                      let arena := {arena with storage := LocalArena.rejoin w u l slab, consCache := packWords cg mg}
+                      let nextGap := if liveNodes > threshold then liveNodes else threshold
+                      let nextLimit := (gcBase + liveNodes + nextGap).toUInt32
+                      fwd.freeThen (dst.freeThen ({s with storage := .live arena levels nats}, job', nextLimit))
+
+end RegionGc
+
 set_option wf.preprocess false in
 set_option maxHeartbeats 4000000 in
 set_option maxRecDepth 8192 in
@@ -1285,14 +2275,21 @@ set_option maxRecDepth 8192 in
 mutual
 
 def runTc (v : EnvView) (s : TcState) (top : UInt32) (job : Work.Job) (only : Bool)
-    (bound steps : UInt64) : Result :=
+    (bound steps gcMarks : UInt64) (gcNext : UInt32) : Result :=
   if _hs : steps = 0 then (s, NONE_ID) else
   let up := job.kind == Work.returned
   if up && top == NONE_ID then (s, job.a) else
+  if gcMarks != RegionGc.disabled && !s.inSpec && (steps &&& 16383) == 0 then
+    let (s, job, gcNext) := RegionGc.maybeCompact s top job gcMarks gcNext
+    runTc v s top job only bound (steps-1) gcMarks gcNext
+  else
   let (s, top, task) := if up then Work.pop s top else (s, top, job)
   if _hle : task.fuel ≤ bound then
     let (s, top, next) :=
-      if task.kind == Work.returned then Work.done s NONE_ID NONE_ID
+      if !up && s.inSpec && s.specHit then
+        Work.done s top (if task.kind >= Work.equal && task.kind < Whnf.whnfEnter then 0 else NONE_ID)
+      else if task.kind >= Whnf.whnfEnter then stepWhnf v s top task job.a task.fuel
+      else if task.kind == Work.returned then Work.done s NONE_ID NONE_ID
       else if task.kind == Work.memo then
         let (s, ty) := record s (if only then Memo.inferOnly else Memo.inferChecked) task.a job.a
         Work.done s top ty
@@ -1339,7 +2336,7 @@ def runTc (v : EnvView) (s : TcState) (top : UInt32) (job : Work.Job) (only : Bo
         let (s, step) := unfoldPair v s task.a task.b rank rank task.fuel
         Work.continueEq s top (task.fuel+3) step
       else Work.eqSimple v s top task (!up || job.a == 1)
-    runTc v s top next only bound (steps-1)
+    runTc v s top next only bound (steps-1) gcMarks gcNext
   else (s, NONE_ID)
 termination_by (bound.toNat, steps.toNat+1)
 decreasing_by
@@ -1348,13 +2345,14 @@ decreasing_by
 /-- Inference-only mode assumes a well-typed input. In checking mode
 every binder is validated before its entry becomes visible. -/
 def inferType (v : EnvView) (s : TcState) (e : UInt32) (inferOnly : Bool) (fuel : UInt64) : Result :=
-  runTc v s NONE_ID (Work.inferJob e fuel) inferOnly fuel Arena.walkSteps
+  let (s, gm, gn) := RegionGc.mark s
+  runTc v s NONE_ID (Work.inferJob e fuel) inferOnly fuel Arena.walkSteps gm gn
 termination_by (fuel.toNat, UInt64.size+1)
 decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def inferNode (v : EnvView) (s : TcState) (e : UInt32) (t : ExprNode) (only : Bool) (fuel : UInt64) : Result :=
   let (s, top, next) := Work.enterNode v s NONE_ID e t only fuel
-  runTc v s top next only fuel Arena.walkSteps
+  runTc v s top next only fuel Arena.walkSteps RegionGc.disabled 0
 
 @[noinline] def checkSpine (v : EnvView) (s : TcState) (top ty off len : UInt32) (fuel : UInt64) : Work.Move :=
   if ty == NONE_ID || len == 0 then Work.done s top ty else
@@ -1400,7 +2398,7 @@ decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumpt
 def inferSpine (v : EnvView) (s : TcState) (ty off len pending : UInt32) (only : Bool)
     (fuel : UInt64) : Result :=
   if only then pendingSpine v s ty off len pending fuel else
-  runTc v s NONE_ID {kind := Work.head, fuel, a := off, b := len, c := ty} false fuel Arena.walkSteps
+  runTc v s NONE_ID {kind := Work.head, fuel, a := off, b := len, c := ty} false fuel Arena.walkSteps RegionGc.disabled 0
 
 def ensureSort (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : Result :=
   if _hf : fuel = 0 then (s, NONE_ID) else
@@ -1444,7 +2442,7 @@ def binderLevel (v : EnvView) (s : TcState) (ty val tag : UInt32) (only : Bool) 
   (s, if ok then u else NONE_ID)
 
 def inferTelescope (v : EnvView) (s : TcState) (tel : Telescope) (e i : UInt32) (only : Bool) (fuel : UInt64) : Result :=
-  runTc v s NONE_ID (Work.telJob Work.telescope fuel tel e i) only fuel Arena.walkSteps
+  runTc v s NONE_ID (Work.telJob Work.telescope fuel tel e i) only fuel Arena.walkSteps RegionGc.disabled 0
 
 @[noinline] def finishTel (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job) (res : UInt32)
     (fuel : UInt64) : Work.Move :=
@@ -1481,7 +2479,6 @@ def inferProj (v : EnvView) (s : TcState) (t : ExprNode) (only : Bool) (fuel : U
 @[noinline] def finishProj (v : EnvView) (s : TcState) (t : ExprNode) (ty : UInt32) (fuel : UInt64) : Result :=
   if _hf : fuel = 0 then (s, NONE_ID) else
   let (s, ty) := whnf v s ty (fuel-1)
-  let (s, fromProp) := isProp v s ty (fuel-1)
   let (s, h, off, len) := collect v s ty fuel
   let (s, head) := inspect v s h
   if head.tag != ExprTag.const || head.a != t.a then (s, NONE_ID) else
@@ -1497,7 +2494,7 @@ def inferProj (v : EnvView) (s : TcState) (t : ExprNode) (only : Bool) (fuel : U
       if t.b >= c.metaA then (s, NONE_ID) else
       let (s, r) := specialize v s c head c.typeExprId fuel
       let (s, r) := applyParams v s r off len (fuel-1)
-      projectType v s r t 0 fromProp (fuel-1)
+      projectType v s r t 0 (fuel-1)
 termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
@@ -1514,166 +2511,90 @@ termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
 def projectType (v : EnvView) (s : TcState) (ty : UInt32) (p : ExprNode) (i : UInt32)
-    (fromProp : Bool) (fuel : UInt64) : Result :=
+    (fuel : UInt64) : Result :=
   if _hf : fuel = 0 then (s, NONE_ID) else
   let (s, pi) := ensurePi v s ty (fuel-1)
   if pi == NONE_ID then (s, NONE_ID) else
   let (s, t) := inspect v s pi
-  if fromProp then
-    let (s, ok) := isProp v s t.c (fuel-1)
-    if !ok then (s, NONE_ID) else
-    if i == p.b then (s, t.c) else
-    let (s, b) := inspect v s t.d
-    if !hdrHasLooseBVars b.hdr then projectType v s t.d p (i+1) fromProp (fuel-1) else
-    let (s, x) := proj v s p.a i p.c
-    let (s, r) := inst v s t.d x fuel
-    projectType v s r p (i+1) fromProp (fuel-1)
-  else
-    if i == p.b then (s, t.c) else
-    let (s, b) := inspect v s t.d
-    if !hdrHasLooseBVars b.hdr then projectType v s t.d p (i+1) fromProp (fuel-1) else
-    let (s, x) := proj v s p.a i p.c
-    let (s, r) := inst v s t.d x fuel
-    projectType v s r p (i+1) fromProp (fuel-1)
+  if i == p.b then (s, t.c) else
+  let (s, b) := inspect v s t.d
+  if !hdrHasLooseBVars b.hdr then projectType v s t.d p (i+1) (fuel-1) else
+  let (s, x) := proj v s p.a i p.c
+  let (s, r) := inst v s t.d x fuel
+  projectType v s r p (i+1) (fuel-1)
 termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
+
+@[noinline] def stepWhnf (v : EnvView) (s : TcState) (top : UInt32) (task : Work.Job)
+    (val : UInt32) (fuel : UInt64) : Work.Move :=
+  if task.kind == Whnf.memoFull then
+    let (s, r) := recordWhnf s .full task.b task.a val
+    Work.done s top r
+  else if task.kind == Whnf.memoCore then
+    let (s, r) := recordWhnf s .core task.b task.a val
+    Work.done s top r
+  else if _hf : fuel = 0 then
+    if task.kind == Whnf.afterAppHead || task.kind == Whnf.afterRecMajor then
+      Work.done (releaseArgs s task.d task.e) top NONE_ID
+    else if task.kind == Whnf.afterQuot then
+      Work.done (releaseArgs s task.c task.d) top NONE_ID
+    else Work.done s top NONE_ID
+  else
+  match Whnf.dispatchPure v s top task val fuel with
+  | .move m => m
+  | .needAppCtor s ind d head obj idx k =>
+    let cr := (task.b &&& 1) != 0
+    let cp := (task.b &&& 2) != 0
+    let (s, m) := toConstructor v s ind obj k cr cp (fuel - 1)
+    if m != obj then
+      let (s, r) := applyRule v s ⟨task.a, head, task.d, task.e⟩ d m idx fuel
+      Whnf.finishCore (releaseArgs s task.d task.e) top task.a r task.b fuel
+    else
+      let frame : Work.Job :=
+        {kind := Whnf.afterRecMajor, fuel := fuel - 1, a := task.a, b := task.b,
+         c := val, d := task.d, e := task.e, f := idx}
+      let next : Work.Job :=
+        if cr then {kind := Whnf.coreEnter, fuel := fuel - 1, a := obj, b := task.b &&& 3}
+        else {kind := Whnf.whnfEnter, fuel := fuel - 1, a := obj}
+      Work.descend s top frame next
+  | .needRecCtor s ind d head m idx =>
+    let cr := (task.b &&& 1) != 0
+    let cp := (task.b &&& 2) != 0
+    let (s, m) := toConstructor v s ind m false cr cp (fuel - 1)
+    let (s, r) := applyRule v s ⟨task.a, head, task.d, task.e⟩ d m idx fuel
+    Whnf.finishCore (releaseArgs s task.d task.e) top task.a r task.b fuel
+termination_by (fuel.toNat, 0)
+decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
 def whnf (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : Result :=
-  if e == NONE_ID then (s, NONE_ID) else
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, hash, hit) := cachedWhnf v s .full e fuel
-  if hit != NONE_ID then result s hit else
-  let (s, t) := whnfCore v s e false false (fuel-1)
-  if t == NONE_ID then (s, NONE_ID) else
-  let (s, r) := reduceNat v s t (fuel-1)
-  if r != t then recordWhnf s .full hash e r else
-  let (s, x) := unfoldDefinition v s t fuel
-  if x == t then recordWhnf s .full hash e t else
-  let (s, y) := whnf v s x (fuel-1)
-  recordWhnf s .full hash e y
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
+  let (s, gm, gn) := RegionGc.mark s
+  runTc v s NONE_ID {kind := Whnf.whnfEnter, fuel, a := e} false fuel Arena.walkSteps gm gn
+termination_by (fuel.toNat, UInt64.size+1)
+decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def reduceNat (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, t) := inspect v s e
-  if t.tag != ExprTag.app then (s, e) else
-  let (s, f) := inspect v s t.a
-  let two := f.tag == ExprTag.app
-  let (s, h) := inspect v s (if two then f.a else t.a)
-  if h.tag != ExprTag.const || h.c != 0 then (s, e) else
-  let (s, found) := lookupVisible v s h.a
-  match found with
-  | none => (s, e)
-  | some _ =>
-    let size := isConst v h WellKnown.ByteArray_size
-    let byte := byteArrayGet v h
-    let op := natOp v h.a 15
-    if two then
-      if !byte && (op == NONE_ID || op == WellKnown.Nat_succ) then (s, e) else
-      let (s, a) := whnf v s f.b (fuel-1)
-      if a == NONE_ID then (s, NONE_ID) else
-      let (s, x) := inspect v s a
-      if (if byte then x.tag != ExprTag.litByteArray else !isNumeral v x) then (s, e) else
-      let (s, b) := whnf v s t.b (fuel-1)
-      if b == NONE_ID then (s, NONE_ID) else
-      let (s, y) := inspect v s b
-      if !isNumeral v y then (s, e) else
-      let (s, q) := natValue v s y
-      if byte then
-        litSmall s (if q < x.b.toUInt64 then (v.ro.getByte (v.bytePoolOff+x.a.toUInt64+q)).toUInt64 else 0)
-      else
-        let (s, p) := natValue v s x
-        computeNat v s op p q
-    else
-      if !size && op != WellKnown.Nat_succ then (s, e) else
-      let (s, a) := whnf v s t.b (fuel-1)
-      if a == NONE_ID then (s, NONE_ID) else
-      let (s, x) := inspect v s a
-      if size then
-        if x.tag == ExprTag.litByteArray then litSmall s x.b.toUInt64 else (s, e)
-      else if isNumeral v x then
-        let (s, p) := natValue v s x
-        computeNat v s op p 0
-      else (s, e)
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
+  let (s, gm, gn) := RegionGc.mark s
+  runTc v s NONE_ID {kind := Whnf.natTry, fuel, a := e, b := 0} false fuel Arena.walkSteps gm gn
+termination_by (fuel.toNat, UInt64.size+1)
+decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def whnfCore (v : EnvView) (s : TcState) (e : UInt32) (cheapRec cheapProj : Bool) (fuel : UInt64) : Result :=
-  if e == NONE_ID then (s, NONE_ID) else
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, hash, hit) := cachedWhnf v s .core e fuel
-  if hit != NONE_ID then result s hit else
-  let (s, r) := coreStep v s e cheapRec cheapProj (fuel-1)
-  if r == NONE_ID then result s NONE_ID else
-  if r == e then
-    if cheapRec || cheapProj then (s, e) else recordWhnf s .core hash e e
-  else
-    let (s, x) := whnfCore v s r cheapRec cheapProj (fuel-1)
-    if cheapRec || cheapProj then result s x else recordWhnf s .core hash e x
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
+  let (s, gm, gn) := RegionGc.mark s
+  runTc v s NONE_ID {kind := Whnf.coreEnter, fuel, a := e, b := Whnf.packFlags cheapRec cheapProj false}
+    false fuel Arena.walkSteps gm gn
+termination_by (fuel.toNat, UInt64.size+1)
+decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def coreStep (v : EnvView) (s : TcState) (e : UInt32) (cr cp : Bool) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, t) := inspect v s e
-  if t.tag == ExprTag.mdata then (s, t.a)
-  else if t.tag == ExprTag.letE then inst v s t.d t.c fuel
-  else if t.tag == ExprTag.fvar then
-    let (s, x) := lookupLocal s t.a true
-    result s (if x == NONE_ID then e else x)
-  else if t.tag == ExprTag.proj then
-    let (s, x) := premise v s t.c cp cr cp (fuel-1)
-    projection v s e x t.a t.b fuel
-  else if t.tag == ExprTag.app then
-    let (s, h, off, len) := collect v s e fuel
-    let (s, res) :=
-      let (s, f) := whnfCore v s h cr cp (fuel-1)
-      if f == NONE_ID then (s, NONE_ID) else
-      let (s, head) := inspect v s f
-      if head.tag == ExprTag.lam then beta v s f off len 0 fuel
-      else if h != f then apps v s f off len
-      else if head.tag != ExprTag.const then (s, e)
-      else
-        let (s, found) := lookupVisible v s head.a
-        match found with
-        | none => (s, e)
-        | some d =>
-          if d.lparamsLen != head.c then (s, e) else
-          let call : Call := ⟨e, head, off, len⟩
-          if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then
-            quotLift v s call (fuel-1)
-          else if d.kind == ConstKind.recursor then inductiveReduceRec v s call d cr cp (fuel-1)
-          else (s, e)
-    (releaseArgs s off len, res)
-  else (s, e)
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
+  runTc v s NONE_ID {kind := Whnf.coreStep, fuel, a := e, b := Whnf.packFlags cr cp true, c := 0}
+    false fuel Arena.walkSteps RegionGc.disabled 0
+termination_by (fuel.toNat, UInt64.size+1)
+decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def premise (v : EnvView) (s : TcState) (e : UInt32) (cheap cr cp : Bool) (fuel : UInt64) : Result :=
   if _hf : fuel = 0 then (s, NONE_ID) else
   if cheap then whnfCore v s e cr cp (fuel-1) else whnf v s e (fuel-1)
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
-
-def quotLift (v : EnvView) (s : TcState) (call : Call) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, q) := get s (call.off+5)
-  let (s, mk) := whnf v s q (fuel-1)
-  if mk == NONE_ID then (s, NONE_ID) else
-  let (s, h, len) := spine v s mk fuel
-  let (s, t) := inspect v s h
-  if len != 3 || t.tag != ExprTag.const then (s, call.expr) else
-  let (s, found) := lookupVisible v s t.a
-  match found with
-  | none => (s, call.expr)
-  | some d =>
-    if d.kind != ConstKind.quot || d.metaA != 1 then (s, call.expr) else
-    let (s, m) := inspect v s mk
-    let (s, f) := get s (call.off+3)
-    let (s, r) := app v s f m.b
-    apps v s r (call.off+6) (call.len-6)
 termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
@@ -1700,48 +2621,12 @@ def toConstructor (v : EnvView) (s : TcState) (d : ConstRec) (e : UInt32) (k cr 
 termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
-def reduceMajorAfterK (v : EnvView) (s : TcState) (d : ConstRec) (major : UInt32) (cr cp : Bool) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  let (s, m) := premise v s major cr cr cp (fuel-1)
-  let (s, t) := inspect v s m
-  if t.tag == ExprTag.litNat then natLitToConstructor v s t
-  else toConstructor v s d m false cr cp (fuel-1)
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
-
-def reduceMajor (v : EnvView) (s : TcState) (d : ConstRec) (major : UInt32) (k cr cp : Bool) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  if k then
-    let (s, m) := toConstructor v s d major true cr cp (fuel-1)
-    reduceMajorAfterK v s d m cr cp (fuel-1)
-  else
-    reduceMajorAfterK v s d major cr cp (fuel-1)
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
-
-def inductiveReduceRec (v : EnvView) (s : TcState) (call : Call) (d : ConstRec) (cr cp : Bool) (fuel : UInt64) : Result :=
-  if _hf : fuel = 0 then (s, NONE_ID) else
-  if d.extraOff.toUInt64 + 5 > v.numInductAux.toUInt64 then (s, NONE_ID) else
-  let idx := v.readInductAux (d.extraOff+3)
-  let rules := v.readInductAux (d.extraOff+4)
-  if idx >= call.len || rules == 0 then (s, call.expr) else
-  if d.extraOff.toUInt64 + 5 + 3*rules.toUInt64 > v.numInductAux.toUInt64 then (s, NONE_ID) else
-  let (s, found) := lookupVisible v s d.valExprId
-  match found with
-  | none => (s, call.expr)
-  | some ind =>
-    if ind.kind != ConstKind.induct then (s, call.expr) else
-    let (s, obj) := get s (call.off+idx)
-    let (s, m) := reduceMajor v s ind obj (hasFlag d InductFlags.isK) cr cp (fuel-1)
-    applyRule v s call d m idx fuel
-termination_by (fuel.toNat, 0)
-decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
-
 
 /-- The pair tables are symmetric. Do not close the relation under
 transitivity, since the decision procedure is incomplete. -/
 def isDefEq (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
-  let (s, res) := runTc v s NONE_ID (Work.eqJob t u fuel) false fuel Arena.walkSteps
+  let (s, gm, gn) := RegionGc.mark s
+  let (s, res) := runTc v s NONE_ID (Work.eqJob t u fuel) false fuel Arena.walkSteps gm gn
   (s, res == 1)
 termination_by (fuel.toNat, UInt64.size+1)
 decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
@@ -1749,19 +2634,19 @@ decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 def quickIsDefEq (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : TcState × Option Bool :=
   let (s, top, job) := Work.quick v s NONE_ID t u fuel
   if job.kind == Work.unknown then (s, none) else
-  let (s, res) := runTc v s top job false fuel Arena.walkSteps
+  let (s, res) := runTc v s top job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, some (res == 1))
 termination_by (fuel.toNat, UInt64.size+1)
 decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
 def isDefEqBinding (v : EnvView) (s : TcState) (t u tag off i : UInt32) (fuel : UInt64) : Decision :=
   let job : Work.Job := {kind := Work.binding, fuel, a := t, b := u, c := tag, d := off, e := i}
-  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 def defEqLoop (v : EnvView) (s : TcState) (t u : UInt32) (delta : Bool) (fuel : UInt64) : Decision :=
   let kind := if delta then Work.delta else Work.core
-  let (s, res) := runTc v s NONE_ID {kind, fuel, a := t, b := u} false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID {kind, fuel, a := t, b := u} false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 def defEqCore (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : EqResult :=
@@ -1818,7 +2703,7 @@ def lazyDeltaReduction (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64
   match offset with
   | some next => Work.deltaResult s (some next)
   | none =>
-    if s.eagerReduce || (!hdrHasFVar x.hdr && !hdrHasFVar y.hdr) then
+    if s.eagerReduce || ((!hdrHasFVar x.hdr && !hdrHasFVar y.hdr) && (isNumeral v x || isNumeral v y)) then
       let (s, a) := reduceNat v s t (fuel-1)
       if a != t then
         let (s, step) := restartEq s a u
@@ -1850,11 +2735,10 @@ def sameRankApps (t u h k : UInt32) (r q : UInt64) : Bool :=
   let (s, q, k) := deltaInfo v s u fuel
   if r == 0 && q == 0 then (s, top, {kind := Work.heads, fuel := fuel-1, a := t, b := u})
   else if sameRankApps t u h k r q then
-    if fuel < 2 then Work.done s top 0 else
-    let frame : Work.Job := {kind := Work.unfold, fuel := fuel-2, a := t, b := u, c := r.toUInt32, d := highWord r}
-    let (s, top) := Work.pushJob s top frame
-    if top == NONE_ID then Work.done s top NONE_ID else
-    Work.tryArgs v s top t u h k (fuel-2)
+    let (s, ok) := tryDeltaArgs v s t u h k (fuel-1)
+    if ok then Work.done s top 1 else
+    let (s, step) := unfoldPair v s t u r q (fuel-1)
+    Work.continueEq s top (fuel+1) step
   else
     let (s, step) := reduceDeltaPair v s t u h k r q (fuel-1)
     Work.continueEq s top (fuel+1) step
@@ -1880,9 +2764,40 @@ termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
 def tryDeltaArgs (v : EnvView) (s : TcState) (t u h k : UInt32) (fuel : UInt64) : Decision :=
-  let (s, top, job) := Work.tryArgs v s NONE_ID t u h k fuel
-  let (s, res) := runTc v s top job false fuel Arena.walkSteps
+  let wasSpec := s.inSpec
+  let wasHit := s.specHit
+  let prevBudget := s.specBudget
+  if wasSpec && (wasHit || prevBudget == 0) then (s, false) else
+  let limit : UInt64 := if wasSpec then prevBudget - 1 else 256
+  let (s, top, job) := Work.tryArgs v (s.setSpec true false limit) NONE_ID t u h k fuel
+  let (s, res) := runTc v s top job false fuel Arena.walkSteps RegionGc.disabled 0
+  let rem := s.specBudget
+  let hit := s.specHit
+  let s := s.setSpec wasSpec (wasHit || (wasSpec && hit)) (if wasSpec then rem else prevBudget)
   (s, res == 1)
+termination_by (fuel.toNat, UInt64.size+1)
+decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
+
+def tryProjApp (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
+  let (s, h, lh) := spine v s t fuel
+  let (s, k, lk) := spine v s u fuel
+  if lh == 0 || lh != lk then (s, false) else
+  let (s, hx) := inspect v s h
+  let (s, ky) := inspect v s k
+  if hx.tag != ExprTag.proj || ky.tag != ExprTag.proj || hx.a != ky.a || hx.b != ky.b then
+    (s, false)
+  else
+    let wasSpec := s.inSpec
+    let wasHit := s.specHit
+    let prevBudget := s.specBudget
+    if wasSpec && (wasHit || prevBudget == 0) then (s, false) else
+    let limit : UInt64 := if wasSpec then prevBudget - 1 else 256
+    let (s, top, job) := Work.enterApp v (s.setSpec true false limit) NONE_ID t u fuel
+    let (s, res) := runTc v s top job false fuel Arena.walkSteps RegionGc.disabled 0
+    let rem := s.specBudget
+    let hit := s.specHit
+    let s := s.setSpec wasSpec (wasHit || (wasSpec && hit)) (if wasSpec then rem else prevBudget)
+    (s, res == 1)
 termination_by (fuel.toNat, UInt64.size+1)
 decreasing_by exact Prod.Lex.right _ (Nat.succ_lt_succ Arena.walkSteps.toNat_lt)
 
@@ -1896,8 +2811,21 @@ decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumpt
 
 def unfoldPair (v : EnvView) (s : TcState) (t u : UInt32) (r q : UInt64) (fuel : UInt64) : EqResult :=
   if _hf : fuel = 0 then (s, .done false) else
-  let (s, a) := unfoldIf v s t (decide (r >= q)) (fuel-1)
-  let (s, b) := unfoldIf v s u (decide (q >= r)) (fuel-1)
+  let (s, uL, uR) :=
+    if r == q then
+      let (s, mL) := isMagicNatHead v s t fuel
+      let (s, mR) := isMagicNatHead v s u fuel
+      if mL != mR then (s, !mL, !mR) else (s, true, true)
+    else (s, decide (r >= q), decide (q >= r))
+  let (s, x) := inspect v s t
+  let (s, y) := inspect v s u
+  let closed := !hdrHasFVar x.hdr && !hdrHasFVar y.hdr
+  let (s, na) := if uL && closed then reduceNat v s t (fuel-1) else (s, t)
+  if na != t then restartEq s na u else
+  let (s, nb) := if uR && closed then reduceNat v s u (fuel-1) else (s, u)
+  if nb != u then restartEq s t nb else
+  let (s, a) := unfoldIf v s t uL (fuel-1)
+  let (s, b) := unfoldIf v s u uR (fuel-1)
   (s, .delta a b)
 termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
@@ -1911,7 +2839,7 @@ termination_by (fuel.toNat, 0)
 decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumption))
 
 def compareHeads (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
-  let (s, res) := runTc v s NONE_ID {kind := Work.heads, fuel, a := t, b := u} false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID {kind := Work.heads, fuel, a := t, b := u} false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 @[noinline] def enterHeads (v : EnvView) (s : TcState) (top t u : UInt32) (fuel : UInt64) : Work.Move :=
@@ -1922,6 +2850,8 @@ def compareHeads (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : De
     if x.a == y.a && x.tag == ExprTag.const && y.tag == ExprTag.const then constEq v s x y
     else if x.tag == ExprTag.proj && y.tag == ExprTag.proj && x.a == y.a && x.b == y.b then
       lazyDeltaProjReduction v s x.c y.c x.a x.b (fuel-1)
+    else if x.tag == ExprTag.app && y.tag == ExprTag.app then
+      tryProjApp v s t u (fuel-1)
     else negative s
   if ok then Work.done s top 1 else
   (s, top, {kind := Work.reduced, fuel := fuel-1, a := t, b := u})
@@ -1953,22 +2883,22 @@ decreasing_by all_goals exact Prod.Lex.left _ _ (LambekStd.pred64_lt (by assumpt
 
 def isDefEqArgs (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
   let job : Work.Job := {kind := Work.reverseArgs, fuel, a := t, b := u}
-  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 def compareArgs (v : EnvView) (s : TcState) (a b len : UInt32) (fuel : UInt64) : Decision :=
   let job : Work.Job := {kind := Work.args, fuel, a, b, c := len}
-  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 def isDefEqApp (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
   let (s, top, job) := Work.enterApp v s NONE_ID t u fuel
-  let (s, res) := runTc v s top job false fuel Arena.walkSteps
+  let (s, res) := runTc v s top job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 def compareReduced (v : EnvView) (s : TcState) (t u : UInt32) (fuel : UInt64) : Decision :=
   let job : Work.Job := {kind := Work.reduced, fuel, a := t, b := u}
-  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps
+  let (s, res) := runTc v s NONE_ID job false fuel Arena.walkSteps RegionGc.disabled 0
   (s, res == 1)
 
 @[noinline] def enterReduced (v : EnvView) (s : TcState) (top t u : UInt32) (fuel : UInt64) : Work.Move :=
@@ -2127,6 +3057,7 @@ def isUnitLike (v : EnvView) (s : TcState) (ty : UInt32) (fuel : UInt64) : Decis
   if hit != NONE_ID then (s, hit == 1) else
   let (s, mark) := save s
   let (s, ok) := unitCore v s ty (fuel-1)
+  if s.specHit then (restore s mark, false) else
   let (s, r) := record (restore s mark) .unitLike ty (if ok then 1 else 0)
   (s, r == 1)
 termination_by (fuel.toNat, 0)
@@ -2189,19 +3120,26 @@ def checkTypeIsSort (v : EnvView) (s : TcState) (typeExprId : UInt32) (fuel : UI
   (s, u != NONE_ID)
 
 /-- Start a new generation before changing the visibility bound. -/
-def checkAxiom (v : EnvView) (s : TcState) (declIdx typeExprId lparamsOff lparamsLen : UInt32)
-    (allowUnsafe : Bool) (fuel : UInt64) : Decision :=
+def checkDeclType (v : EnvView) (s : TcState) (declIdx typeExprId lparamsOff lparamsLen : UInt32)
+    (allowUnsafe : Bool) (fuel : UInt64) : Result :=
   let s := s.beginDecl declIdx lparamsOff lparamsLen allowUnsafe
   if typeExprId >= v.numExprs || lparamsOff.toUInt64+lparamsLen.toUInt64 > v.numAuxU32.toUInt64 then
-    (s, false)
-  else checkTypeIsSort v s typeExprId fuel
+    (s, NONE_ID)
+  else typeLevel v s typeExprId false fuel
+
+def checkAxiom (v : EnvView) (s : TcState) (declIdx typeExprId lparamsOff lparamsLen : UInt32)
+    (allowUnsafe : Bool) (fuel : UInt64) : Decision :=
+  let (s, u) := checkDeclType v s declIdx typeExprId lparamsOff lparamsLen allowUnsafe fuel
+  (s, u != NONE_ID)
 
 /-- The signature and value share one generation and the same strict
 declaration bound. No inferred-only entry discharges a checking request. -/
 def checkDefnOrThm (v : EnvView) (s : TcState) (declIdx typeExprId valExprId lparamsOff lparamsLen : UInt32)
-    (allowUnsafe : Bool) (fuel : UInt64) : Decision :=
-  let (s, ok) := checkAxiom v s declIdx typeExprId lparamsOff lparamsLen allowUnsafe fuel
-  if !ok || valExprId >= v.numExprs then (s, false) else
+    (allowUnsafe mustBeProp : Bool) (fuel : UInt64) : Decision :=
+  let (s, u) := checkDeclType v s declIdx typeExprId lparamsOff lparamsLen allowUnsafe fuel
+  if u == NONE_ID || valExprId >= v.numExprs then (s, false) else
+  let (s, ok) := if mustBeProp then equiv v s u 0 else (s, true)
+  if !ok then (s, false) else
   let (s, inferred) := inferType v s valExprId false fuel
   isDefEq v s inferred typeExprId fuel
 

@@ -82,6 +82,7 @@ theorem extract {req : Needs} (words : Words fn.spillLayout)
     ∃ start base stop, Bounds fn fr start base stop ∧
       Front req req.outgoing fr.target fr.temp fr.hidden start := by
   rw [frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

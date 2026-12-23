@@ -14,6 +14,7 @@ theorem Linear.xalu (op : AluOp) (w : IntWidth) (d x y : X86Reg) :
 theorem Linear.choose (ok : NativeLower.choose w (.x86Gpr d) (.x86Gpr z)
     (.x86Gpr x) (.x86Gpr y) = .ok xs) : Linear xs := by
   rw [NativeLower.choose] at ok
+  dsimp only at ok
   split at ok
   · cases ok
     apply Linear.append

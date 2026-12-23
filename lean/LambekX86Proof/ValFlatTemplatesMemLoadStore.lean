@@ -30,7 +30,7 @@ private theorem indexHit {scale n} (valid : [1,2,4,8].contains scale = true)
   change LambekBackend.X86.fits32 (↑n) = true at low
   simp at valid
   rcases valid with rfl|rfl|rfl|rfl <;>
-    simp [NativeLower.indexed,guard,low,ne,NativeLower.xv,sc]
+    (unfold NativeLower.indexed; simp [guard,low,ne,NativeLower.xv,sc])
 
 def Finish (view : ElfView) (base j : Nat) (a : IntRegs) (wr : Bool) (w : IntWidth)
     (r : X86Reg) (u : U64) (run : IntRegs → Prop) : Prop :=
@@ -102,7 +102,9 @@ theorem access (arch : c.arch = .x86_64) (oper : Operand view l f base a c mode 
       cases fit : LambekBackend.X86.fits32 (Int.ofNat n) with
       | false =>
         have miss : NativeLower.indexed wr (.x86Gpr r) (.x86Gpr b) (.x86Gpr z) scale n w none false =
-            none := by rw [NativeLower.indexed,fit]; rfl
+            none := by
+          change LambekBackend.X86.fits32 (↑n) = false at fit
+          unfold NativeLower.indexed; simp [guard,fit]
         rw [miss] at lower
         exact fall lower
       | true =>

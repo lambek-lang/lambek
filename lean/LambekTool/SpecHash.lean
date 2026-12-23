@@ -1,12 +1,12 @@
 namespace LambekTool.SpecHash
 
 /-- SHA-256 of the frozen ClosedDeadArmBundle and QuoteProg root closure. -/
-def expectedSpecHash : String := "80bdf066d4568a9292718edba10123a3ed3521b0ec921a45f5ea14334877da8f"
+def expectedSpecHash : String := "21c3f0c667bb8b6c864ac0d2cb85df0b9b0137a0d8072bdc0667a7ae79e07261"
 
 /-- SHA-256 of the frozen ConcDeadArmBundle and QuoteProg root closure. -/
-def expectedConcSpecHash : String := "d8f4befac2fb6679e6b5d91d10536fd6accbab9f156be2c0a2cbe04311a3e545"
+def expectedConcSpecHash : String := "c632178ed1cc96fb5d2c88ec947393bd07d71354f8ac22269b2e0d24ee2c553f"
 
 /-- SHA-256 of the frozen ClosedCertFactBundle and QuoteProg root closure. -/
-def expectedFactsSpecHash : String := "e3aa21901898fd70acc1ee0566dccd7dfe53dc110dd0e7c7fc3a05eaa0e9b475"
+def expectedFactsSpecHash : String := "9196e2b7d60559bcd151c778cabfa0517886502178342c98564d7284322eabf0"
 
 end LambekTool.SpecHash

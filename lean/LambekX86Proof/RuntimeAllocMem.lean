@@ -58,7 +58,7 @@ structure Allocation (f : Footprint) (v y : V) (ptr base len size align : U64) :
 
 theorem installHeader (heap : HeapReady v) (apart : v.kernel.space.Apart)
     (spare : Spare f v) (new : Fresh v y base len) (post : MemoryPost 0 v y)
-    (power : align.toNat.isPowerOfTwo) (length : len.toNat = size.toNat + 16 + align.toNat)
+    (power : align.toNat.IsPowerOfTwo) (length : len.toNat = size.toNat + 16 + align.toNat)
     (eq : ptr = payload base align) :
     let a := ptr + -16#64
     let b := ptr + -8#64

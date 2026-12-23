@@ -28,13 +28,13 @@ def checkOneDecl (view : EnvView) (st : TcState) (idx : UInt32) (fuel : UInt64) 
   else if d.kind == DeclKind.defn then
     let allowUnsafe := (d.metaA >>> safetyShift) != safetySafe
     TypeChecker.checkDefnOrThm view st idx d.typeExprId d.valExprId d.lparamsOff d.lparamsLen
-      allowUnsafe fuel
+      allowUnsafe false fuel
   else if d.kind == DeclKind.thm then
     TypeChecker.checkDefnOrThm view st idx d.typeExprId d.valExprId d.lparamsOff d.lparamsLen
-      false fuel
+      false true fuel
   else if d.kind == DeclKind.opaqueDecl then
     TypeChecker.checkDefnOrThm view st idx d.typeExprId d.valExprId d.lparamsOff d.lparamsLen
-      (d.metaA != 0) fuel
+      (d.metaA != 0) false fuel
   else
     -- Phase 1 has already checked and published these two kinds.
     (st, d.kind == DeclKind.quot || d.kind == DeclKind.induct)
@@ -69,48 +69,52 @@ def claimChunks (view : EnvView) (st : TcState) (ctr : SharedCounter)
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
+@[noinline] def allocWorker (numDecls : UInt64) (mask : UInt64) : Option TcState :=
+  if numDecls < 64 then TcState.alloc 1024 2048 256 256 256 mask
+  else TcState.alloc 65536 131072 2048 4096 2048 mask
+
 @[noinline] def runDepth0 (deltaRo src baseHdrs : RoBytes) (ctr : SharedCounter)
-    (total chunk : UInt64) : SharedCounter × UInt64 :=
+    (total mask : UInt64) : SharedCounter × UInt64 :=
   let view := EnvView.ofDelta deltaRo src baseHdrs
-  match TcState.alloc 65536 131072 2048 4096 2048 with
-  | none => (ctr, 1)
+  match allocWorker total mask with
+  | none => (ctr, 3)
   | some st =>
+    let chunk : UInt64 := 8
     -- At most one short final chunk and one claim past the end.
     claimChunks view st ctr total chunk (total / chunk + 2)
 
 @[noinline] def runDepth1 (deltaRo src baseHdrs : RoBytes) (ctr : SharedCounter)
-    (total chunk : UInt64) : SharedCounter × UInt64 :=
-  let (ctr, a, b) := Par.forkJoin2Work runDepth0 deltaRo src baseHdrs ctr total chunk total chunk
+    (total mask : UInt64) : SharedCounter × UInt64 :=
+  let (ctr, a, b) := Par.forkJoin2Work runDepth0 deltaRo src baseHdrs ctr total mask total mask
   (ctr, if a == 0 && b == 0 then 0 else 1)
 
 @[noinline] def runDepth2 (deltaRo src baseHdrs : RoBytes) (ctr : SharedCounter)
-    (total chunk : UInt64) : SharedCounter × UInt64 :=
-  let (ctr, a, b) := Par.forkJoin2Work runDepth1 deltaRo src baseHdrs ctr total chunk total chunk
+    (total mask : UInt64) : SharedCounter × UInt64 :=
+  let (ctr, a, b) := Par.forkJoin2Work runDepth1 deltaRo src baseHdrs ctr total mask total mask
   (ctr, if a == 0 && b == 0 then 0 else 1)
 
 @[noinline] def runDepth3 (deltaRo src baseHdrs : RoBytes) (ctr : SharedCounter)
-    (total chunk : UInt64) : SharedCounter × UInt64 :=
-  let (ctr, a, b) := Par.forkJoin2Work runDepth2 deltaRo src baseHdrs ctr total chunk total chunk
+    (total mask : UInt64) : SharedCounter × UInt64 :=
+  let (ctr, a, b) := Par.forkJoin2Work runDepth2 deltaRo src baseHdrs ctr total mask total mask
   (ctr, if a == 0 && b == 0 then 0 else 1)
 
 def runPhase2Work (deltaRo src baseHdrs : RoBytes) (numDecls : UInt64)
-    (threadsLog2 : UInt32) : UInt64 :=
+    (threadsLog2 : UInt32) (mask : UInt64) : UInt64 :=
   if threadsLog2 == 0 then
     let view := EnvView.ofDelta deltaRo src baseHdrs
-    match TcState.alloc 65536 131072 2048 4096 2048 with
-    | none => 1
+    match allocWorker numDecls mask with
+    | none => 3
     | some st =>
       let (st, ok) := checkRange view st 0 numDecls numDecls
       st.freeThen (if ok then 0 else 1)
   else
     match SharedCounter.alloc 0 with
-    | none => 1
+    | none => 3
     | some ctr =>
-      let chunk : UInt64 := 8
       let (ctr, rc) :=
-        if threadsLog2 == 1 then runDepth1 deltaRo src baseHdrs ctr numDecls chunk
-        else if threadsLog2 == 2 then runDepth2 deltaRo src baseHdrs ctr numDecls chunk
-        else runDepth3 deltaRo src baseHdrs ctr numDecls chunk
+        if threadsLog2 == 1 then runDepth1 deltaRo src baseHdrs ctr numDecls mask
+        else if threadsLog2 == 2 then runDepth2 deltaRo src baseHdrs ctr numDecls mask
+        else runDepth3 deltaRo src baseHdrs ctr numDecls mask
       ctr.freeThen rc
 
 /-- Close the builder and its worker before starting the declaration checks. -/
@@ -119,10 +123,12 @@ def runPhase2Work (deltaRo src baseHdrs : RoBytes) (numDecls : UInt64)
   match Phase1Env.ofParsed src baseHdrs consts wellKnown with
   | none => none
   | some env =>
-    match TcState.alloc 131072 262144 4096 4096 2048 with
+    let nd := env.src.numDecls.toUInt64
+    let stOpt := if nd < 64 then TcState.alloc 2048 4096 256 256 256 0
+      else TcState.alloc 131072 262144 4096 4096 2048 0
+    match stOpt with
     | none => env.freeThen none
     | some st =>
-      let nd := env.src.numDecls.toUInt64
       match Inductive.runPhase1 env st (nd * 2 + 1024) with
       | none => none
       | some (env, st, _, _) =>
@@ -326,7 +332,7 @@ def verify (v : EnvView) (target : UInt32) (x : Source) (hdrs : LinBuf) : Bool :
   let h := hdrs.readU64LE (8*root)
   if hdrs.freeThen (hdrHasLooseBVars h || hdrHasFVar h || hdrHasMVar h || hdrHasUnivParam h) then
     false else
-  match TcState.alloc 65536 131072 2048 4096 2048 with
+  match TcState.alloc 65536 131072 2048 4096 2048 (AxiomCheck.computeMagicMask v) with
   | none => false
   | some s =>
     let (s,id) := internalize v x (s.beginDecl v.numDecls 0 0 false) root
@@ -411,8 +417,10 @@ certificate check have finished. Only scalars leave this scope. -/
     (threadsLog2 : UInt32) (o : Checks) : Verdict :=
   let deltaRo := delta.toRoBytes
   let v := EnvView.ofDelta deltaRo src baseHdrs
-  if !AxiomCheck.checkMagicReducers v then rejected else
-  if runPhase2Work deltaRo src baseHdrs numDecls threadsLog2 != 0 then rejected else
+  let (magicOk, mask) := AxiomCheck.verifyAndComputeMagicMask v
+  if !magicOk then rejected else
+  let rc := runPhase2Work deltaRo src baseHdrs numDecls threadsLog2 mask
+  if rc != 0 then ⟨rc,0,none⟩ else
   if !checkCert v o then rejected else
   if !o.printSpec && o.spec.isNone then ⟨0,numDecls,none⟩ else
   match specHash v o.specRoot with
@@ -436,11 +444,11 @@ def checkParsed (parsed : Option ParsedKexp) (threadsLog2 : UInt32) (o : Checks)
     checkWithBaseHdrs src baseHdrsBuf consts wellKnown threadsLog2 o
 
 def checkKexp (src : RoBytes) (threadsLog2 : UInt32) (o : Checks) : Verdict :=
-  if threadsLog2 > 3 then ⟨2,0,none⟩ else
+  if threadsLog2 > 3 then ⟨3,0,none⟩ else
   checkParsed (parseKexp src) threadsLog2 o
 
 def checkTranslated (buf : LinBuf) (threadsLog2 : UInt32) (o : Checks) : Verdict :=
-  if threadsLog2 > 3 then buf.freeThen ⟨2,0,none⟩ else
+  if threadsLog2 > 3 then buf.freeThen ⟨3,0,none⟩ else
   checkParsed (KexpParse.parseKexpTrusted buf.toRoBytes) threadsLog2 o
 
 end LambekKernel.EnvCheck

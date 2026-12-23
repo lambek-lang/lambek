@@ -117,7 +117,13 @@ private def visit (env : Environment) (fuel : Nat) (n : Name) (seen : NameSet)
     match ci with
     | .inductInfo ind =>
       let cs ← ctors.mapM fun (ctor,ty) => do pure (← nameId ctor, ← encode ty)
-      modify (·.addInduct ⟨id,t,cs⟩ #[] ind.numParams.toUInt32 us)
+      let fl : UInt32 :=
+        (if ind.isImpredicative then InductFlags.isImpredicative else 0) |||
+        (if ind.isK then InductFlags.isK else 0) |||
+        (if ind.hasProjections then InductFlags.hasProjections else 0) |||
+        (if ind.hasEta then InductFlags.hasEta else 0) |||
+        (if ind.hasLargeElim then InductFlags.hasLargeElim else 0)
+      modify (·.addInduct ⟨id,t,cs,fl⟩ #[] ind.numParams.toUInt32 us)
     | .quotInfo _ =>
       unless n == `Quot do throw s!"unexpected primitive {n}"
       modify (·.addQuot t us)

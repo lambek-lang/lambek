@@ -156,6 +156,7 @@ theorem Current.ghost (h : Current p types a r s c x low u.tmp) (closed : p.hasE
   have ok : GhostOK x x' (kind op) := ghostOK act
   rw [pc,checkExpr] at chk
   case x_1 => intros; rename_i impossible; cases impossible
+  case x_2 => intros; rename_i impossible; cases impossible
   obtain ⟨⟨_,_⟩,select,checked⟩ := option_bind_some chk
   obtain ⟨rfl,rfl⟩ := ghostCheck select
   obtain ⟨site,_,tag⟩ := ghostCtx c (kind op)

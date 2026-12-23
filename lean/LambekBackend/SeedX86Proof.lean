@@ -9336,7 +9336,7 @@ theorem pickArm (lo : lowerArms prog a.ctx o c l k arms = .ok stop)
           have lt' : l+k < pre.labels.size := by rw [sz]; exact lt
           have lu := Nat.lt_of_lt_of_le lt' g.labels
           have lm := Nat.lt_of_lt_of_le lu h.labels
-          refine ⟨pre,u,(by rw [armCursor,entry]),st,?_,entry,
+          refine ⟨pre,u,(by rw [armCursor]; dsimp only; rw [entry]),st,?_,entry,
             h.codePrefix.trans (p.trans pfx),st.trans g,mid,body,p.trans pfx,?_⟩
           · exact (keep _ (Nat.le_refl _) (Nat.lt_of_lt_of_le lm size)).trans
               ((freeze _ lm (.inl (Nat.lt_succ_self _))).trans
@@ -10225,7 +10225,10 @@ theorem runMemory {op : MemOp} (site : VerifiedSite prog a (.step (.mem op) next
     have shape : a.cursor.words x = [x] := by rw [Out.words,rep]
     have first := ptrSlot ok a1 ty
     have second := ptrSlot (ok.bind lo (.ptr ty)) (d := hi) (by rw [bind_size]; exact a2) ty
-    rw [memory,rep,Out.alias] at emit
+    rw [memory,rep] at emit
+    dsimp only at emit
+    rw [Out.alias] at emit
+    dsimp only at emit
     rw [shape,first.shape] at emit
     cases emit
     let mid := a.cursor.bind lo (.ptr ty)
@@ -10980,7 +10983,9 @@ theorem WordPairs.span {o src ds ts} (pairs : WordPairs o src ds ts) (zs : List 
     cases src <;> exact zero o
   | @cons o x d ty src ds ts hx hd _ ih =>
     have alias : Span a.layout a.src.id o (o.alias x d (valRep ty)) (copyCode x d) := by
-      rw [Out.alias,hx,hd]
+      rw [Out.alias,hx]
+      dsimp only
+      rw [hd]
       exact (Span.bind o d (valRep ty)).thenDo (Span.add _ _)
     exact alias.thenDo ih
 
@@ -11225,7 +11230,9 @@ theorem castSpan {ty x y d len al stride}
       let t := a.cursor.reserve arms.length
       have dest : (t.bind d (.ptr (layoutTy ty))).words d = [d] := by
         rw [Out.words,bind_rep (show d < t.reps.size from bound)]; rfl
-      rw [Out.alias,show t.words x = [x] from shape,dest] at h
+      rw [Out.alias,show t.words x = [x] from shape] at h
+      dsimp only at h
+      rw [dest] at h
       exact (Span.bind _ d (.ptr (layoutTy ty))).thenDo ((Span.add _ (copyCode x d)).thenDo (divSpan h))
     rename_i large
     rw [ite_eq_right large]
@@ -11240,7 +11247,9 @@ theorem castSpan {ty x y d len al stride}
       have one : t.words x = [x] := by unfold Out.words Out.rep; rw [same.reps]; exact shape
       have dest : (t.bind d (.ptr (layoutTy ty))).words d = [d] := by
         rw [Out.words,bind_rep (show d < t.reps.size by rw [same.reps]; exact bound)]; rfl
-      rw [Out.alias,one,dest] at h
+      rw [Out.alias,one] at h
+      dsimp only at h
+      rw [dest] at h
       exact (alignSpan align).thenDo ((Span.patch _ (.cond .ne (a.cursor.labels.size+1))).thenDo
         ((Span.bind _ d (.ptr (layoutTy ty))).thenDo ((Span.add _ (copyCode x d)).thenDo (divSpan h))))
   · cases h

@@ -131,7 +131,13 @@ private def emit (env : Environment) (ci : ConstantInfo) : Emit Unit := do
     let mut ctors := #[]
     for c in ind.ctors do
       ctors := ctors.push (← nameId c, ← expr (← lookup env c).type)
-    modify (·.addInduct ⟨n,t,ctors⟩ #[] ind.numParams.toUInt32 us)
+    let fl : UInt32 :=
+      (if ind.isImpredicative then InductFlags.isImpredicative else 0) |||
+      (if ind.isK then InductFlags.isK else 0) |||
+      (if ind.hasProjections then InductFlags.hasProjections else 0) |||
+      (if ind.hasEta then InductFlags.hasEta else 0) |||
+      (if ind.hasLargeElim then InductFlags.hasLargeElim else 0)
+    modify (·.addInduct ⟨n,t,ctors,fl⟩ #[] ind.numParams.toUInt32 us)
   | .defnInfo d =>
     unless d.safety == .safe do throw s!"invalid safety for {ci.name}"
     let hint := match d.hints with

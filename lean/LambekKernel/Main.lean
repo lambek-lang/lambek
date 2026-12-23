@@ -35,7 +35,7 @@ def handleInput (b : LinBuf) (threads : Option UInt32) : BaseIO UInt64 := do
     let mode := b.readU32LE 4
     let threadsLog2 := b.readU32LE 8
     let iters := b.readU32LE 12
-    if threadsLog2 > 3 || mode > 1 then return b.freeThen 2
+    if threadsLog2 > 3 || mode > 1 then return b.freeThen 3
     let threadsLog2 := threads.getD threadsLog2
     if mode == 0 then
       let (rc, _) := checkKexpBuf b 16 threadsLog2
@@ -54,7 +54,7 @@ def handleInput (b : LinBuf) (threads : Option UInt32) : BaseIO UInt64 := do
 
 def runStdin (threads : Option UInt32) : BaseIO UInt64 := do
   match ← Io.readAllStdin 4294967312 with
-  | none => return 2
+  | none => return 3
   | some b => handleInput b threads
 
 def runMain : BaseIO UInt64 := do
@@ -62,11 +62,11 @@ def runMain : BaseIO UInt64 := do
   if argc <= 1 then return ← runStdin none
   -- A lone thread selector applies to the stdin protocol, including LKRN frames.
   if argc == 3 then
-    let some flag ← Cli.argument 1 | return 2
+    let some flag ← Cli.argument 1 | return 3
     if Cli.eqBytes flag.toRoBytes (RoBytes.ofByteArray Cli.threadsArg) then
-      let some value ← Cli.argument 2 | return 2
+      let some value ← Cli.argument 2 | return 3
       let t := Cli.threads value.toRoBytes
-      if t > 3 then return 2
+      if t > 3 then return 3
       return ← runStdin (some t)
   Cli.run argc
 

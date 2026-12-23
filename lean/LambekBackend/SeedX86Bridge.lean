@@ -5754,7 +5754,10 @@ theorem RunningSeed.ptrSplit {lo hi k i j rest next env x tab}
   have body : BodyAt rt.zone prog q clean s a (.mem (.ptrSplit lo hi k i j rest)) next :=
     ⟨b.sim,b.expr,b.linked,b.pc,b.here,b.labels,b.regs,b.cells⟩
   have emit : SeedX86.step prog a.cursor (.mem (.ptrSplit lo hi k i j rest)) = .ok post := by
-    rw [SeedX86.step,memory,rep,Out.alias,show a.cursor.words i = [i] by rw [Out.words,rep]]
+    rw [SeedX86.step,memory,rep]
+    dsimp only
+    rw [Out.alias,show a.cursor.words i = [i] by rw [Out.words,rep]]
+    dsimp only
     rw [first.shape]
     rfl
   have link := site.link body emit ((Span.bind _ lo p).thenDo ((Span.add _ (copyCode i lo)).thenDo
@@ -7600,7 +7603,7 @@ theorem fill (inv : SSA ft cur ssa) (sep : Separate cur) (plain : Plain ft ds)
       have slot := inv.ok.scalar (inv.lt typed) (.int .u64)
         (by intro e; cases e) (by intros _ _ e; cases e)
       have eq : cur.alias i d (.int .u64) = dst.add ops := by
-        rw [Out.alias,first,slot.shape]; rfl
+        rw [Out.alias,first]; dsimp only; rw [slot.shape]; rfl
       have same := SameSlots.add dst ops
       have names := inv.bind typed
       rw [kind] at names
@@ -15722,7 +15725,8 @@ theorem armPass {l j}
     obtain ⟨le,start⟩ := plan _ _ hit _ _ ct
     have mark := pass.same (show SameSlots a.cursor (a.cursor.mark (l+k)) from ⟨rfl,rfl⟩)
     have disjoint : Separate (a.cursor.mark (l+k)) := sep.same ⟨rfl,rfl⟩
-    cases j <;> rw [armCursor] at run <;> split at run
+    cases j <;> rw [armCursor] at run <;> try dsimp only at run
+    all_goals split at run
     case h_1 =>
       rename_i entry
       cases run
@@ -15785,11 +15789,14 @@ theorem armBound {l k j ctx e stop} (closed : prog.externs = [])
         cases j with
         | zero =>
           cases pick
-          rw [armCursor,entry] at cur
+          rw [armCursor] at cur
+          dsimp only at cur
+          rw [entry] at cur
           cases cur
           exact ⟨_,body,rest ok⟩
         | succ j =>
-          rw [armCursor,entry] at cur
+          rw [armCursor] at cur
+          rw [entry] at cur
           dsimp only at cur
           rw [body] at cur
           exact ih ok cur pick
@@ -15806,7 +15813,8 @@ theorem VerifiedSite.armGrowth {ctx l n}
   induction es generalizing out n k with
   | nil => cases k <;> cases cur
   | cons hd tl ih =>
-    cases k <;> rw [armCursor] at cur <;> split at cur
+    cases k <;> rw [armCursor] at cur <;> try dsimp only at cur
+    all_goals split at cur
     case h_1 =>
       rename_i entry
       cases cur
@@ -15897,6 +15905,7 @@ theorem firstSlots {o d slots}
   | nil => cases cur
   | cons hd tl =>
     rw [armCursor] at cur
+    dsimp only at cur
     split at cur
     · cases cur; exact (show SameSlots o (o.mark (a.cursor.labels.size + 0)) from ⟨rfl,rfl⟩).update slot
     · cases cur
@@ -16215,6 +16224,7 @@ theorem firstSame {o}
   | nil => cases cur
   | cons hd tl =>
     rw [armCursor] at cur
+    dsimp only at cur
     split at cur
     · cases cur; exact ⟨rfl,rfl⟩
     · cases cur
@@ -18121,9 +18131,13 @@ theorem VerifiedSite.branchBound {o pre dst e}
     (cur : armCursor prog a.ctx o c a.cursor.labels.size 0 es k = some (pre,dst)) :
     WorkBound prog (a.withScope a.ctx dst) e := by
   obtain ⟨stop,lo,le,inc⟩ := work
-  rw [lower,tst] at lo
+  rw [lower] at lo
+  dsimp only at lo
   split at lo
   · cases lo
+  dsimp only [Bind.bind, Except.bind] at lo
+  rw [tst] at lo
+  dsimp only at lo
   obtain ⟨_,body,fit,room⟩ := CursorPass.armBound closed
     (show lowerArms prog a.ctx o c a.cursor.labels.size 0 es = .ok stop from lo) cur pick
   exact ⟨_,body,Nat.le_trans fit le,room.trans inc⟩

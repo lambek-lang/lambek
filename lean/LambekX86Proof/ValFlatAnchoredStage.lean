@@ -49,6 +49,7 @@ theorem layout {req : Needs} {fn : MSSAFunc} {fr : Frame}
     (plan : frame .x86_64 fn req = .ok fr) :
     ∃ start low stop limit, Stage fn fr req start low stop limit := by
   rw [frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

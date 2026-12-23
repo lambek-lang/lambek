@@ -45,7 +45,7 @@ theorem Prologue.activation (p : Prologue (r.context f mem) a v bp d y)
       (d.gpr.get .rsp).toNat%16 = 0 ∧ (d.gpr.get .rsp).toNat+fr.spec.bytes ≤ bp.toNat := by
     obtain ⟨bytes,power,mult⟩ := checkedAlignment (r.context f mem)
     change f.native.frame.bytes % 16 = 0 at bytes
-    change f.native.frame.align.isPowerOfTwo at power
+    change f.native.frame.align.IsPowerOfTwo at power
     change 16 ∣ f.native.frame.align at mult
     rw [spec] at bytes power mult
     have low := old.mapped

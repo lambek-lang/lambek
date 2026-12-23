@@ -117,7 +117,7 @@ theorem infinity : ∃ f : Ind → Ind,
 end Hol
 
 namespace LambekKexp.HolPrelude
-open Lean LambekKernel.Kexp
+open Lean LambekKernel LambekKernel.Kexp
 
 abbrev Emit := StateT KexpBuilder (Except String)
 
@@ -203,7 +203,13 @@ private def build (env : Environment) : Emit Unit := do
         let some ci := env.find? ctor | throw s!"missing constructor {ctor}"
         ctors := ctors.push (← nameId ctor, ← expr ci.type)
         known := ctor :: known
-      let entry := InductType.mk (← nameId n) (← expr info.type) ctors
+      let fl : UInt32 :=
+        (if ind.isImpredicative then InductFlags.isImpredicative else 0) |||
+        (if ind.isK then InductFlags.isK else 0) |||
+        (if ind.hasProjections then InductFlags.hasProjections else 0) |||
+        (if ind.hasEta then InductFlags.hasEta else 0) |||
+        (if ind.hasLargeElim then InductFlags.hasLargeElim else 0)
+      let entry := InductType.mk (← nameId n) (← expr info.type) ctors fl
       let us ← ind.levelParams.mapM nameId
       modify (·.addInduct entry #[] ind.numParams.toUInt32 us.toArray)
     | .quotInfo _ | .axiomInfo _ =>

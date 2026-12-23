@@ -1,4 +1,5 @@
 import LambekKernel.Arena
+import LambekKernel.BigNat
 
 /-! Local expressions have a four-word stride. Their last three words have
 the same little-endian layout as the sealed KEXP records. The result ID
@@ -224,9 +225,7 @@ def mkProj (v : ExprView) (a : LocalArena) (name idx obj : UInt32) : ExprResult 
 def mkMData (v : ExprView) (a : LocalArena) (inner : UInt32) : ExprResult :=
   if inner == NONE_ID then (a, NONE_ID) else
   let (a, t) := inspectHdr v a inner
-  let d := depth t + 1
-  let h := mixHash64 d (t &&& 0xffffffff)
-  allocExpr a ⟨pack h.toUInt32 t (looseBVarRange t) d, ExprTag.mdata, inner, 0, 0, 0, 0⟩
+  allocExpr a ⟨t, ExprTag.mdata, inner, 0, 0, 0, 0⟩
 
 namespace ExprWalk
 
@@ -574,6 +573,31 @@ def literal (v : ExprView) (x y : ExprNode) : Bool :=
   else x.b == y.b && (x.a == y.a ||
     bytes v.ro (v.bytePoolOff + x.a.toUInt64) (v.bytePoolOff + y.a.toUInt64) x.b.toUInt64)
 
+def literalNat (v : ExprView) (n : NatArena) (x y : ExprNode) : NatArena × Bool :=
+  let xe := x.e
+  let ye := y.e
+  if xe == 1 then
+    if ye == 1 then (n, x.c == y.c && x.d == y.d)
+    else if ye == 0 then
+      (n, BigNat.eqU64LeRoBytes (packWords x.c x.d) v.ro (v.bytePoolOff + y.a.toUInt64) y.b.toUInt64)
+    else
+      BigNat.eqU64 n (packWords y.c y.d) (packWords x.c x.d)
+  else if xe == 0 then
+    if ye == 0 then
+      (n, BigNat.eqRoBytes v.ro (v.bytePoolOff + x.a.toUInt64) x.b.toUInt64
+        (v.bytePoolOff + y.a.toUInt64) y.b.toUInt64)
+    else if ye == 1 then
+      (n, BigNat.eqU64LeRoBytes (packWords y.c y.d) v.ro (v.bytePoolOff + x.a.toUInt64) x.b.toUInt64)
+    else
+      BigNat.eqLeRoBytes n (packWords y.c y.d) v.ro (v.bytePoolOff + x.a.toUInt64) x.b.toUInt64
+  else
+    if ye == 2 then
+      BigNat.natEq n (packWords x.c x.d) (packWords y.c y.d)
+    else if ye == 1 then
+      BigNat.eqU64 n (packWords x.c x.d) (packWords y.c y.d)
+    else
+      BigNat.eqLeRoBytes n (packWords x.c x.d) v.ro (v.bytePoolOff + y.a.toUInt64) y.b.toUInt64
+
 def compareConst (v : ExprView) (a : LocalArena) (x y : ExprNode) : LocalArena × Bool :=
   if x.a != y.a || x.c != y.c then (a, false)
   else if x.b == y.b then (a, true)
@@ -584,12 +608,12 @@ def compareConst (v : ExprView) (a : LocalArena) (x y : ExprNode) : LocalArena �
       let (u, ok) := ExprLevels.equalSlice v u x.b y.b x.c.toUInt64
       ({a with storage := LocalArena.rejoin w u l slab}, ok)
 
--- KEXP hashes metadata into every ancestor. After stripping root wrappers,
--- depth at most one rules out nested metadata. Deeper terms can still
--- be rejected immediately on the invariant flags and loose index range.
+-- Metadata inherits its child's full header and all Nat literal encodings
+-- hash their low 64-bit magnitude, so structurally equal terms below range
+-- saturation always share the same 32-bit hash at every depth.
 def mismatch (h k : UInt64) : Bool :=
   h >>> 40 != k >>> 40 ||
-    (h.toUInt32 != k.toUInt32 && depth h <= 1 && depth k <= 1)
+    (h.toUInt32 != k.toUInt32 && looseBVarRange h < rangeMax && looseBVarRange k < rangeMax)
 
 def pairKey (x y : UInt32) : UInt64 :=
   if x < y then packWords x y else packWords y x
@@ -599,10 +623,10 @@ structure Pair where
   right : UInt32
   up : Bool
 
-abbrev Step := LocalArena × Pair
+abbrev Step := LocalArena × NatArena × Pair
 
-def verdict (a : LocalArena) (ok : Bool) : Step :=
-  (a, ⟨if ok then 1 else NONE_ID, 0, true⟩)
+def verdict (a : LocalArena) (n : NatArena) (ok : Bool) : Step :=
+  (a, n, ⟨if ok then 1 else NONE_ID, 0, true⟩)
 
 -- The parent pair becomes reusable only after the last child succeeds.
 -- The stage selects the next sibling, preserving argument-first app
@@ -612,68 +636,73 @@ def appFn : UInt32 := 1
 def letVal : UInt32 := 2
 def body : UInt32 := 3
 
-def child (a : LocalArena) (p : Pair) (stage x y : UInt32) : Step :=
-  (a.pushFrame p.left p.right stage 0, ⟨x, y, false⟩)
+def child (a : LocalArena) (n : NatArena) (p : Pair) (stage x y : UInt32) : Step :=
+  (a.pushFrame p.left p.right stage 0, n, ⟨x, y, false⟩)
 
-def resume (v : ExprView) (a : LocalArena) : Step :=
+def resume (v : ExprView) (a : LocalArena) (n : NatArena) : Step :=
   let (a, f) := a.popFrame
-  if f.x == finish then verdict (a.walkInsert (pairKey f.e f.offset) 1) true else
+  if f.x == finish then verdict (a.walkInsert (pairKey f.e f.offset) 1) n true else
   let (a, x) := inspectExpr v a f.e
   let (a, y) := inspectExpr v a f.offset
   let p : Pair := ⟨f.e, f.offset, false⟩
-  if f.x == appFn then child a p finish x.a y.a
-  else if f.x == letVal then child a p body x.c y.c
-  else child a p finish x.d y.d
+  if f.x == appFn then child a n p finish x.a y.a
+  else if f.x == letVal then child a n p body x.c y.c
+  else child a n p finish x.d y.d
 
-def descend (v : ExprView) (a : LocalArena) (p : Pair) (atLimit : Bool) : Step :=
-  if p.left == p.right then verdict a true else
+def descend (v : ExprView) (a : LocalArena) (n : NatArena) (p : Pair) (atLimit : Bool) : Step :=
+  if p.left == p.right then verdict a n true else
   let (a, hit) := a.walkLookup (pairKey p.left p.right)
-  if hit != NONE_ID then verdict a true else
-  if atLimit then verdict a false else
+  if hit != NONE_ID then verdict a n true else
+  if atLimit then verdict a n false else
   let (a, x) := inspectExpr v a p.left
-  if x.tag == ExprTag.mdata then child a p finish x.a p.right else
+  if x.tag == ExprTag.mdata then child a n p finish x.a p.right else
   let (a, y) := inspectExpr v a p.right
-  if y.tag == ExprTag.mdata then child a p finish p.left y.a
-  else if x.tag != y.tag || mismatch x.hdr y.hdr then verdict a false
-  else if x.tag == ExprTag.app then child a p appFn x.b y.b
-  else if x.tag == ExprTag.lam || x.tag == ExprTag.forallE then child a p body x.c y.c
+  if y.tag == ExprTag.mdata then child a n p finish p.left y.a
+  else if x.tag != y.tag || mismatch x.hdr y.hdr then verdict a n false
+  else if x.tag == ExprTag.app then child a n p appFn x.b y.b
+  else if x.tag == ExprTag.lam || x.tag == ExprTag.forallE then child a n p body x.c y.c
   else if x.tag == ExprTag.letE then
-    if x.e != y.e then verdict a false else child a p letVal x.b y.b
+    if x.e != y.e then verdict a n false else child a n p letVal x.b y.b
   else if x.tag == ExprTag.proj then
-    if x.a == y.a && x.b == y.b then child a p finish x.c y.c else verdict a false
+    if x.a == y.a && x.b == y.b then child a n p finish x.c y.c else verdict a n false
   else if x.tag == ExprTag.const then
     let (a, ok) := compareConst v a x y
-    verdict a ok
-  else if x.tag == ExprTag.sort then verdict a (ExprLevels.equal v x.a y.a v.numLevels.toUInt64)
-  else if x.tag == ExprTag.litNat || x.tag == ExprTag.litStr || x.tag == ExprTag.litByteArray then
-    verdict a (literal v x y)
-  else verdict a (x.a == y.a && x.b == y.b)
+    verdict a n ok
+  else if x.tag == ExprTag.sort then verdict a n (ExprLevels.equal v x.a y.a v.numLevels.toUInt64)
+  else if x.tag == ExprTag.litNat then
+    let (n, ok) := literalNat v n x y
+    verdict a n ok
+  else if x.tag == ExprTag.litStr || x.tag == ExprTag.litByteArray then
+    verdict a n (literal v x y)
+  else verdict a n (x.a == y.a && x.b == y.b)
 
-def equalLoop (v : ExprView) (a : LocalArena) (p : Pair) (mark fuel steps : UInt64) :
-    LocalArena × Bool :=
-  if steps = 0 then different a else
-  if p.left == NONE_ID || p.right == NONE_ID || a.isExhausted then different a else
+def equalLoop (v : ExprView) (a : LocalArena) (n : NatArena) (p : Pair) (mark fuel steps : UInt64) :
+    LocalArena × NatArena × Bool :=
+  if steps = 0 then (a, n, false) else
+  if p.left == NONE_ID || p.right == NONE_ID || a.isExhausted then (a, n, false) else
   let (a, pos) := a.mark
-  if p.up && pos == mark then (a, true) else
-  let (a, next) := if p.up then resume v a else descend v a p (decide ((pos - mark) / 4 >= fuel))
-  equalLoop v a next mark fuel (steps - 1)
+  if p.up && pos == mark then (a, n, true) else
+  let (a, n, next) :=
+    if p.up then resume v a n else descend v a n p (decide ((pos - mark) / 4 >= fuel))
+  equalLoop v a n next mark fuel (steps - 1)
 termination_by steps.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def equal (v : ExprView) (a : LocalArena) (e1 e2 : UInt32) (fuel : UInt64) :
-    LocalArena × Bool :=
+def equal (v : ExprView) (a : LocalArena) (n : NatArena) (e1 e2 : UInt32) (fuel : UInt64) :
+    LocalArena × NatArena × Bool :=
   let (a, mark) := a.mark
-  let (a, ok) := equalLoop v a ⟨e1, e2, false⟩ mark fuel Arena.walkSteps
-  (a.restoreLen mark, ok)
+  let (a, n, ok) := equalLoop v a n ⟨e1, e2, false⟩ mark fuel Arena.walkSteps
+  (a.restoreLen mark, n, ok)
 
 end ExprEq
 
-/-- Alpha equality respects let nonDep, ignores binder annotations and
-erases metadata at every depth. A failed comparison never proves defEq. -/
-def exprEqStruct (v : ExprView) (a : LocalArena) (e1 e2 : UInt32) (fuel : UInt64) :
-    LocalArena × Bool :=
-  if e1 == NONE_ID || e2 == NONE_ID then ExprEq.different a else
-  if e1 == e2 then (a, true) else
-  ExprEq.equal v a.nextWalkGen e1 e2 fuel
+/-- Alpha equality respects let nonDep, ignores binder annotations,
+erases metadata at every depth, and compares Nat literals by value.
+A failed comparison never proves defEq. -/
+def exprEqStruct (v : ExprView) (a : LocalArena) (n : NatArena) (e1 e2 : UInt32) (fuel : UInt64) :
+    LocalArena × NatArena × Bool :=
+  if e1 == NONE_ID || e2 == NONE_ID then (a, n, false) else
+  if e1 == e2 then (a, n, true) else
+  ExprEq.equal v a.nextWalkGen n e1 e2 fuel
 
 end LambekKernel

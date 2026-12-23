@@ -165,7 +165,7 @@ structure FillInput where
   n : Nat
 
 private def saveProof (ty h : Lean.Expr) : MetaM Lean.Expr := do
-  let (t,v) := ShareCommon.shareCommon' (ty,h)
+  let (t,v) := ShareCommon.shareCommon (ty,h)
   if !v.hasFVar then return mkConst (← mkAuxLemma [] t v)
   let some decl := (← getLCtx).findFromUserName? `fillInput | throwError "unexpected open replay"
   let arg := decl.toExpr
@@ -580,13 +580,13 @@ theorem combine (vs ws : List ArithVC) (h : ArithVC.allHold vs) (g : ArithVC.all
 number of paths through the unrolled stores. -/
 private def discharge : Nat → List ArithVC → MetaM (Lean.Expr × Lean.Expr)
   | _,[] => return (toExpr ([] : List ArithVC),mkConst ``ArithVC.nil_allHold)
-  | _,[v] => do return (ShareCommon.shareCommon' (toExpr [v]),mkApp2 (mkConst ``single) (toExpr v) (← prove v))
+  | _,[v] => do return (ShareCommon.shareCommon (toExpr [v]),mkApp2 (mkConst ``single) (toExpr v) (← prove v))
   | 0,_ => throwError "VC tree too deep"
   | k+1,vs => do
     let (a,b) := vs.splitAt (vs.length / 2)
     let (xs,h) ← discharge k a
     let (ys,g) ← discharge k b
-    let zs := ShareCommon.shareCommon' (toExpr vs)
+    let zs := ShareCommon.shareCommon (toExpr vs)
     let proof := mkApp4 (mkConst ``combine) xs ys h g
     return (zs,proof)
 
@@ -782,7 +782,7 @@ theorem finish (ctx : VCGen.Context)
   exact vcgen_sound _ _ _ _ vs ⟨solo,plain⟩ ext verified.1 verified.2 h g
 
 private def checkpoint (v : Lean.Expr) : MetaM Lean.Expr := do
-  mkAuxDefinitionFor (← mkAuxDeclName (kind := `_state)) (ShareCommon.shareCommon' v)
+  mkAuxDefinitionFor (← mkAuxDeclName (kind := `_state)) (ShareCommon.shareCommon v)
     (compile := false)
 
 /- Predict the continuations for the branch forms used here. The equality

@@ -85,7 +85,9 @@ theorem splitCovers {cpu store loc Q} (next : ∀ ps, Covers loc ps → Q ps x) 
     refine .bind (ordinaryGrain fun f => ?_)
     exact shufflePerm fun ps perm =>
       next ps ((perm.flatMap_right indexed).trans (cutCovers f loc))
-  rw [Physical.split, tears]
+  rw [Physical.split]
+  dsimp only
+  rw [tears]
   cases tearing cpu .ordinary (loc.headD 0) loc.length
   · exact branch false
   exact .bind (choice branch)

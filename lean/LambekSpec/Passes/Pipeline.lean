@@ -998,6 +998,7 @@ theorem CtxRel.pureType {rs op v} (pre : CtxRel p ρ st k live x x') (used : Rea
   case divNz => exact guardThen (fun a => pre.args used a) _ ok
   all_goals
     unfold Renaming.pureOp Verify.pureType at *
+    dsimp only at *
     obtain ⟨ts,vals,ok⟩ := option_bind_some ok
     rw [pre.valList used vals,Option.bind_eq_bind,Option.bind_some]
     split at ok <;> try contradiction
@@ -2985,7 +2986,9 @@ theorem loop {t rs cs w ds es ex} (lookup : Program.Lookup p t)
   cases tr with
   | @loop _ _ _ _ _ _ _ _ a b tc tp target _ tce tpe targ complete bind next =>
     subst target tc tp
-    rw [verifyExpr,complete,Option.bind_eq_bind,Option.bind_some,bind] at run
+    rw [verifyExpr] at run
+    dsimp only at run
+    rw [complete,Option.bind_eq_bind,Option.bind_some,bind] at run
     let e' := localExpr p.wordWidth k cl l e
     change CtxRel p ρ st k (mark e'.2 rs) x x' at pre
     change Layout.Span ρ st ((Layout.Binders.ofPorts (.params ds es ex)).append
@@ -4758,6 +4761,7 @@ theorem branch {es : List Expr} {c : NarrowCond} (edge : Narrows p q c)
   intro x x' y st k cl l scope tr run pre span
   unfold localExpr at pre span ⊢
   rw [pureProp] at pre span ⊢
+  dsimp only at pre span ⊢
   cases sel : selected k c >>= fun i => listGet (pureArms p.wordWidth k es) i with
   | some e =>
     rw [sel] at pre span
@@ -8111,7 +8115,9 @@ theorem certLoop {rs cs w ds es ex} (lookup : Program.Lookup p t)
   intro x x' y st k cl l scope tr run pre span win tr'
   obtain ⟨a,b,tc,tp,port,tce,tpe,target,complete,bind,_,next⟩ := tr.loop_inv
   subst port tc tp
-  rw [verifyExpr,complete,Option.bind_eq_bind,Option.bind_some,bind] at run
+  rw [verifyExpr] at run
+  dsimp only at run
+  rw [complete,Option.bind_eq_bind,Option.bind_some,bind] at run
   let e' := localExpr p.wordWidth k cl l e
   change CtxRel p m.ρ st k (mark e'.2 rs) x x' at pre
   change Layout.Span m.ρ st ((Binders.ofPorts (.params ds es ex)).append
@@ -8206,6 +8212,7 @@ theorem certBranch {c} (edge : Narrows p q c) (verify : Bodies p q f m.ρ m.src 
   intro x x' y st k cl l scope tr run pre span w tr'
   unfold localExpr at pre span w tr' ⊢
   rw [pureProp] at pre span w tr' ⊢
+  dsimp only at pre span w tr' ⊢
   cases sel : selected k c >>= fun i => listGet (pureArms p.wordWidth k es) i with
   | some e =>
     rw [sel] at pre span w tr'

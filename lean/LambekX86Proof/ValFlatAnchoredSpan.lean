@@ -13,6 +13,7 @@ variable {view : ElfView} {l : FlatLayout} {m : MSSAProg} {r : Run view l m}
 theorem frameLink {need : Needs} (plan : frame .x86_64 fn need = .ok fr) :
     fr.link = (need.calls || fr.spec.bytes > 0 || fn.abi.stackBytes > 0) := by
   rw [frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

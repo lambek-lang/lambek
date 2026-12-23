@@ -12,7 +12,7 @@ structure Area (m : MSSAProg) (fn : MSSAFunc) (fr : NativeLower.Frame)
   plan : NativeLower.frame m.arch fn (requirements m fn) = .ok fr
   small : fr.spec.bytes ≤ pageBytes
   align : fr.spec.bytes ≠ 0 → fr.spec.align ≤ pageBytes
-  power : fr.spec.align.isPowerOfTwo
+  power : fr.spec.align.IsPowerOfTwo
   pad : fr.spec.bytes ≠ 0 → sp % fr.spec.align = 0
   pos : 0 < sp
   lo : cursor ≤ sp

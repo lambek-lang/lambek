@@ -1,5 +1,6 @@
 import LambekKernel.Env
 import LambekKernel.KexpParse
+import LambekKernel.Sha256
 
 /-! Lean 4.36 compacted regions → KEXP v1. Pointers are never machine
 addresses here. Relocation maps each module's three local address spaces
@@ -74,8 +75,9 @@ end Input
 
 def region (r : Input) (i n : UInt64) : Option Region :=
   if n == 0 then some ⟨i,0,0⟩ else
-  if n < 96 || n % 8 != 0 || n > r.len-i ||
-      r.readU64LE i != 0x3401026e61656c6f || r.readU64LE (i+8) != 0x302e36332e then none else
+  if n < 104 || n % 8 != 0 || n > r.len-i ||
+      r.readU64LE i != 0x3400056e61656c6f || r.readU64LE (i+8) != 0x63722d302e38332e ||
+      r.readU64LE (i+16) != 0x32 || r.readU64LE (i+88) != n-104 then none else
   let base := r.readU64LE (i+80)
   if base % 8 != 0 || base+n < base then none else some ⟨i,n,base⟩
 
@@ -88,12 +90,12 @@ def relocate (m : Module) (p : UInt64) : UInt64 :=
   let a := p-m.pub.base
   let b := p-m.srv.base
   let c := p-m.prv.base
-  if a >= 96 && a < m.pub.size then m.pub.start+a else
-  if b >= 96 && b < m.srv.size then m.srv.start+b else
-  if c >= 96 && c < m.prv.size then m.prv.start+c else 0
+  if a >= 104 && a < m.pub.size then m.pub.start+a else
+  if b >= 104 && b < m.srv.size then m.srv.start+b else
+  if c >= 104 && c < m.prv.size then m.prv.start+c else 0
 
 def remaining (m : Module) (p : UInt64) : UInt64 :=
-  if p < 96 then 0 else if p < m.srv.start then m.srv.start-p
+  if p < 104 then 0 else if p < m.srv.start then m.srv.start-p
   else if p < m.prv.start then m.prv.start-p else m.prv.start+m.prv.size-p
 
 @[inline] def field (r : Input) (m : Module) (p i : UInt64) : UInt64 :=
@@ -119,6 +121,12 @@ def stringSize (r : Input) (m : Module) (p : UInt64) : UInt64 :=
   if n == 0 || n > avail-32 || n != r.readU64LE (p+16) ||
       r.readU64LE (p+24) >= n || r.getByte (p+31+n) != 0 then 0 else n
 
+def byteArraySize (r : Input) (m : Module) (p : UInt64) : Option UInt64 :=
+  let avail := remaining m p
+  if avail < 24 || r.readU64LE p != 0xf801000100000000 then none else
+  let n := r.readU64LE (p+8)
+  if n > avail-24 || n != r.readU64LE (p+16) then none else some n
+
 def trim (r : Input) (p n : UInt64) : UInt64 :=
   if n = 0 then 0 else if r.getByte (p+n-1) != 0 then n else trim r p (n-1)
 termination_by n.toNat
@@ -135,15 +143,11 @@ def magnitude (r : Input) (m : Module) (x : UInt64) : Option Magnitude :=
     some ⟨k,0,(71 - BitOps.clz64 k)/8⟩
   else
     let p := relocate m x
-    let avail := remaining m p
-    if avail < 24 || r.readU32LE p != 0 || r.readU16LE (p+6) != 0xfa00 then none else
-    let n := (r.readU32LE (p+12)).toUInt64
-    let q := field r m p 1
-    let size := (r.readU16LE (p+4)).toUInt64
-    if n > 0x7fffffff || n > (r.readU32LE (p+8)).toUInt64 || size > avail ||
-        (size != 1 && size < 24) || 8*n > remaining m q then none else
-    let len := trim r q (8*n)
-    some ⟨if len == 0 || len > 8 then 0 else r.readU64LE q,q,len⟩
+    match byteArraySize r m p with
+    | none => none
+    | some n =>
+      let len := trim r (p+24) n
+      some ⟨if len == 0 || len > 8 then 0 else r.low (p+24) len, p+24, len⟩
 
 -- Store the validated regions in module ordinal order. Only indexed declarations
 -- can refer to these rows.
@@ -173,8 +177,8 @@ def moduleAt (d : Directory) (i : UInt32) : Directory × Module :=
   (⟨rows,d.components⟩,m)
 
 def constants (r : Input) (m : Module) (start : UInt64) : UInt64 :=
-  let p := relocate m (r.readU64LE (start+88))
-  if !shape r m p 0 5 56 || r.getByte (p+48) > 1 then 0 else
+  let p := relocate m (r.readU64LE (start+96))
+  if !shape r m p 0 7 72 || r.getByte (p+64) > 1 then 0 else
   let names := field r m p 1
   let cs := field r m p 2
   if !arrayOK r m (field r m p 0) || !arrayOK r m names || !arrayOK r m cs ||
@@ -185,9 +189,10 @@ structure Info where
   val : UInt64
   cv : UInt64
   flag : UInt32
+  inductFlags : UInt32
 
 def info (r : Input) (m : Module) (p : UInt64) : Option Info :=
-  if p < 96 then none else
+  if p < 104 then none else
   let k := tag r p
   if k > 7 || !shape r m p k 1 16 then none else
   let v := field r m p 0
@@ -196,10 +201,21 @@ def info (r : Input) (m : Module) (p : UInt64) : Option Info :=
   if !shape r m v 0 n (8*n + (if k == 2 then 8 else 16)) then none else
   let cv := field r m v 0
   if !shape r m cv 0 3 32 then none else
+  let sOff := v+8+8*n.toUInt64
   let flag := if k == 2 then 0 else
-    (r.getByte (v+8+8*n.toUInt64+(if k == 5 || k == 7 then 1 else 0))).toUInt32
-  if flag > (if k == 1 then 2 else if k == 4 then 3 else 1) then none
-  else some ⟨k,v,cv,flag⟩
+    (r.getByte (sOff+(if k == 5 || k == 7 then 1 else 0))).toUInt32
+  if flag > (if k == 1 then 2 else if k == 4 then 3 else 1) then none else
+  if k != 5 then some ⟨k,v,cv,flag,0⟩ else
+  let bRec := r.getByte sOff
+  let bImp := r.getByte (sOff+2)
+  let bK := r.getByte (sOff+3)
+  let bProj := r.getByte (sOff+4)
+  let bEta := r.getByte (sOff+5)
+  let bLarge := r.getByte (sOff+6)
+  if bRec > 1 || bImp > 1 || bK > 1 || bProj > 1 || bEta > 1 || bLarge > 1 then none else
+  let fl := (bImp.toUInt32 <<< 3) ||| (bK.toUInt32 <<< 4) |||
+    (bProj.toUInt32 <<< 5) ||| (bEta.toUInt32 <<< 6) ||| (bLarge.toUInt32 <<< 7)
+  some ⟨k,v,cv,flag,fl⟩
 
 -- A DFS may resume a module after visiting its dependencies. Keep the
 -- absolute offset as the key throughout indexing and DFS. Each 256-byte
@@ -251,7 +267,7 @@ def memoSlot (v : LinU32Vec) (p : UInt64) : LinU32Vec × UInt64 :=
     memoLookup (zeroWords (v.push bits) count) base p
 
 def memoOpen (r : Input) (v : LinU32Vec) (p : UInt64) : Option (LinU32Vec × UInt64) :=
-  if p < 96 || p >= r.len then v.freeThen none else
+  if p < 104 || p >= r.len then v.freeThen none else
   let i := 1 + p/256
   let base := (v.get i).toUInt64
   if base == 0 then memoAllocate r v i p else memoLookup v base p
@@ -271,6 +287,7 @@ structure Special where
   quotId : UInt32
   natId : UInt32
   stringId : UInt32
+  byteArrayId : UInt32
   sorryId : UInt32
 
 def remember (w : Special) (key : UInt64) (id : UInt32) : Special :=
@@ -342,14 +359,17 @@ def intern (r : Input) (s : Index) (p : UInt64) (t parent a b : UInt32) : Option
       let bytes := if n == 0 then bytes else r.copy bytes a.toUInt64 n
       let ns := four (four ns t parent x b) head 0 0 0
       let w := if t == 1 && parent == 0 && b <= 7 && b != 0 && r.getByte (a.toUInt64+n-1) != 0
-        then remember w (r.low a.toUInt64 n) id else w
+        then remember w (r.low a.toUInt64 n) id
+        else if t == 1 && parent == 0 && b == 9 &&
+            r.readU64LE a.toUInt64 == 0x6172724165747942 && r.getByte (a.toUInt64+8) == 0x79
+        then {w with byteArrayId := id} else w
       some (joinIndex ⟨rows,bytes⟩ (memoWrite memo p (id+1)) (slots.set slot id) ns w (c+n))
 
 def memoId (memo : LinU32Vec) (p : UInt64) (sort : UInt32) : LinU32Vec × UInt32 :=
   let (memo,slot) := memoSlot memo p
   let v := memo.get slot
   let id := if p == 1 && sort != exprSort then 0
-    else if p < 96 || v == 0 || v &&& 0xc0000000 != sort then NONE_ID else (v-1) &&& 0x3fffffff
+    else if p < 104 || v == 0 || v &&& 0xc0000000 != sort then NONE_ID else (v-1) &&& 0x3fffffff
   (memo,id)
 
 def nameNode (r : Input) (m : Module) (idx : Index) (p : UInt64) : Option Index :=
@@ -465,28 +485,33 @@ def putSmall (b : LinBuf) (v n : UInt64) : LinBuf :=
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def literal (r : Input) (s : Dag) (p : UInt64) (nat : Bool) (v : Magnitude) : Option Dag :=
+def literal (r : Input) (s : Dag) (p : UInt64) (litTag : UInt32) (v : Magnitude) : Option Dag :=
   let ⟨idx,k,l,e,a,b⟩ := s
   let off := b.len
   match b.reserve v.len with
   | none => idx.freeThen (k.freeThen (l.freeThen (e.freeThen (a.freeThen none))))
   | some b =>
     let b := if v.off == 0 then putSmall b v.small v.len else r.copy b v.off v.len
-    let small := nat && v.len <= 8 && v.small < 0x8000000000000000
+    let small := litTag == 7 && v.len <= 8 && v.small < 0x8000000000000000
     let x := if small then v.small else 0
     pushExpr (joinDag idx k l e a b) p
-      ⟨if nat then 7 else 8,off.toUInt32,v.len.toUInt32,x.toUInt32,(x >>> 32).toUInt32,
+      ⟨litTag,off.toUInt32,v.len.toUInt32,x.toUInt32,(x >>> 32).toUInt32,
        if small then 1 else 0⟩
 
 def emitLit (r : Input) (m : Module) (s : Dag) (p q : UInt64) : Option Dag :=
   if shape r m q 0 1 16 then
     match magnitude r m (r.readU64LE (q+8)) with
     | none => s.freeThen none
-    | some v => literal r s p true v
+    | some v => literal r s p 7 v
   else if shape r m q 1 1 16 then
     let a := field r m q 0
     let n := stringSize r m a
-    if n == 0 then s.freeThen none else literal r s p false ⟨0,a+32,n-1⟩
+    if n == 0 then s.freeThen none else literal r s p 8 ⟨0,a+32,n-1⟩
+  else if shape r m q 2 1 16 then
+    let a := field r m q 0
+    match byteArraySize r m a with
+    | none => s.freeThen none
+    | some n => literal r s p 9 ⟨0,a+24,n⟩
   else s.freeThen none
 
 -- Lists are traversed in wire order. Level IDs are available by the
@@ -758,8 +783,8 @@ def inductTypes (r : Input) (s : Dag) (src dst n : UInt64) : Option Dag :=
           | none => none
           | some s =>
             let ⟨idx,k,l,e,a,b⟩ := s
-            let a := (((a.set dst id).set (dst+1) ty).set (dst+2) pos.toUInt32).set (dst+3) count
-            inductTypes r (joinDag idx k l e a b) (src+1) (dst+4) (n-1)
+            let a := ((((a.set dst id).set (dst+1) ty).set (dst+2) pos.toUInt32).set (dst+3) count).set (dst+4) ci.inductFlags
+            inductTypes r (joinDag idx k l e a b) (src+1) (dst+5) (n-1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -770,7 +795,7 @@ def makeInduct (r : Input) (m : Module) (s : Dag) (ci : Info) (id off len : UInt
   match listIds r m s true (field r m ci.val 3) with
   | none => none
   | some (s,names,count) =>
-    match allocateEntries s (4*count.toUInt64) with
+    match allocateEntries s (5*count.toUInt64) with
     | none => none
     | some (s,pos) =>
       match inductTypes r s names.toUInt64 pos count.toUInt64 with
@@ -816,7 +841,7 @@ def typeTasks (k a : LinU32Vec) (pos n : UInt64) : Option (LinU32Vec × LinU32Ve
   | some k =>
     let k := k.push (exprSort+a.get (pos+1))
     let (k,a) := ctorTasks k a (a.get (pos+2)).toUInt64 count
-    typeTasks k a (pos+4) (n-1)
+    typeTasks k a (pos+5) (n-1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -904,6 +929,7 @@ def dependencies (wk : Special) (k e : LinU32Vec) (fuel : UInt64) :
       else if t == 6 then ((k.push (exprSort+y)).push (exprSort+z)).push (exprSort+w)
       else if t == 7 then k.push wk.natId
       else if t == 8 then k.push wk.stringId
+      else if t == 9 then k.push wk.byteArrayId
       else if t == 10 then k.push (exprSort+x)
       else if t == 11 then (k.push x).push (exprSort+z)
       else k
@@ -1031,7 +1057,7 @@ def startIndex (count directory buckets : UInt64) : Option (Index × LinU32Vec) 
           | some bytes =>
             let rows : Directory := ⟨rows,bytes⟩
             let ns := four (four ns 0 0 0 0) 0 0 0 0
-            let idx := joinIndex rows (zeroWords memo directory) (slots.fill 0) ns ⟨0,0,0,0,0⟩ 0
+            let idx := joinIndex rows (zeroWords memo directory) (slots.fill 0) ns ⟨0,0,0,0,0,0⟩ 0
             match LinU32Vec.allocTag 708 1024 with
             | none => idx.freeThen none
             | some k => some (idx,k)
@@ -1068,89 +1094,259 @@ def mappedModule (r : Input) : Option Module := do
   if overlaps a b || overlaps a c || overlaps b c then return ← none
   return ⟨a,b,c⟩
 
--- A duplicate equational theorem must have exactly the same ConstantVal
--- and mutual list. Serialize just these two trees, replacing pointers by
--- zero followed by their children. Immediate fields are always odd. This
--- is the same comparison as sameTheorem, without holding two modules open.
-def treeFields (r : Input) (m : Module) (k : LinU32Vec) (b : LinBuf) (p n : UInt64) :
-    Option (LinU32Vec × LinBuf) :=
-  if n = 0 then some (k,b) else
-  let v := r.readU64LE (p+8*n)
-  if v % 2 == 1 then treeFields r m k (b.writeU64LE v) p (n-1) else
+-- A duplicate equational theorem must have the same ConstantVal and
+-- mutual list modulo relocation and DAG sharing. Compute a memoized
+-- bottom-up Merkle SHA-256 over the DAG in O(|V|+|E|) time so shared
+-- subterms never blow up exponentially and each stored signature is 32 B.
+structure SigTab where
+  slots : LinU32Buf
+  cap : UInt64
+  count : UInt64
+  digests : LinU32Vec
+
+def SigTab.freeThen {α : Type} (t : SigTab) (x : α) : α :=
+  t.slots.freeThen (t.digests.freeThen x)
+
+@[noinline] def joinSigTab (slots : LinU32Buf) (cap count : UInt64) (digests : LinU32Vec) : SigTab :=
+  ⟨slots, cap, count, digests⟩
+
+def sigHash (p : UInt32) (cap : UInt64) : UInt64 :=
+  ((p >>> 3).toUInt64 * 0x9e3779b97f4a7c15) &&& (cap - 1)
+
+def sigProbe (slots : LinU32Buf) (cap idx : UInt64) (p : UInt32) (fuel : UInt64) :
+    LinU32Buf × UInt64 × Bool :=
+  if fuel = 0 then (slots, 0, false) else
+  let s := 2 * (idx &&& (cap - 1))
+  let k := slots.get s
+  if k == 0 then (slots, s, false)
+  else if k == p then (slots, s, true)
+  else sigProbe slots cap (idx + 1) p (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def sigRehash (src dst : LinU32Buf) (newCap i n : UInt64) : LinU32Buf × LinU32Buf :=
+  if n = 0 then (src, dst) else
+  let k := src.get i
+  let dst := if k == 0 then dst else
+    let v := src.get (i + 1)
+    let (dst, s, _) := sigProbe dst newCap (sigHash k newCap) k newCap
+    (dst.set s k).set (s + 1) v
+  sigRehash src dst newCap (i + 2) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+@[noinline] def sigGrow (t : SigTab) : Option SigTab :=
+  let ⟨slots, cap, count, digests⟩ := t
+  let newCap := cap * 2
+  if newCap == 0 || newCap > 0x20000000 then slots.freeThen (digests.freeThen none) else
+  match LinU32Buf.allocTag 715 (2 * newCap) with
+  | none => slots.freeThen (digests.freeThen none)
+  | some dst =>
+    let (slots, dst) := sigRehash slots (dst.fill 0) newCap 0 cap
+    slots.freeThen (some (joinSigTab dst newCap count digests))
+
+def sigPut (t : SigTab) (p v : UInt32) : Option SigTab :=
+  let needGrow := t.count * 2 + 2 >= t.cap
+  let res := if needGrow then sigGrow t else some t
+  match res with
+  | none => none
+  | some ⟨slots, cap, count, digests⟩ =>
+    let (slots, s, found) := sigProbe slots cap (sigHash p cap) p cap
+    let slots := (slots.set s p).set (s + 1) v
+    let count := if found then count else count + 1
+    some (joinSigTab slots cap count digests)
+
+def sigPushDigest (t : SigTab) (p : UInt32) (d : Sha256.Digest) : Option SigTab :=
+  let ⟨slots, cap, count, digests⟩ := t
+  let idx := (digests.len / 8).toUInt32
+  match digests.reserve 8 with
+  | none => slots.freeThen none
+  | some digests =>
+    let digests := four (four digests d.h0 d.h1 d.h2 d.h3) d.h4 d.h5 d.h6 d.h7
+    sigPut (joinSigTab slots cap count digests) p idx
+
+def sigCopyDigest (digests : LinU32Vec) (b : LinBuf) (idx : UInt32) : LinU32Vec × LinBuf :=
+  let off := 8 * idx.toUInt64
+  let b := (((b.writeU32LE (digests.get off)).writeU32LE (digests.get (off + 1))).writeU32LE
+    (digests.get (off + 2))).writeU32LE (digests.get (off + 3))
+  let b := (((b.writeU32LE (digests.get (off + 4))).writeU32LE (digests.get (off + 5))).writeU32LE
+    (digests.get (off + 6))).writeU32LE (digests.get (off + 7))
+  (digests, b)
+
+def sigPushChildren (r : Input) (m : Module) (k : LinU32Vec) (p i n : UInt64) : Option LinU32Vec :=
+  if n = 0 then some k else
+  let v := r.readU64LE (p + 8 + 8 * i)
+  if v % 2 == 1 then sigPushChildren r m k p (i + 1) (n - 1) else
   let q := relocate m v
-  if q < 96 then k.freeThen (b.freeThen none) else
-  treeFields r m (k.push q.toUInt32) (b.writeU64LE 0) p (n-1)
+  if q < 104 then k.freeThen none else
+  sigPushChildren r m (k.push q.toUInt32) p (i + 1) (n - 1)
 termination_by n.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
-def signatureTree (r : Input) (m : Module) (k : LinU32Vec) (b : LinBuf) (fuel : UInt64) :
-    Option LinBuf :=
-  if k.len == 0 then k.freeThen (some b) else
-  if fuel = 0 then k.freeThen (b.freeThen none) else
-  let i := k.len-1
-  let p := (k.get i).toUInt64
-  let k := k.truncate i
-  let t := tag r p
-  let n := (r.getByte (p+6)).toUInt64
-  let size := (r.readU16LE (p+4)).toUInt64
-  let str := stringSize r m p
-  let start := 8+8*n
-  let size := if t == 249 then 16+str else size
-  if (t == 249 && str == 0) || (t == 250 && size < 24) ||
-      (t != 249 && t != 250 && t >= 246) || size < start || size > remaining m p ||
-      b.len + size > r.len then k.freeThen (b.freeThen none) else
-  match b.reserve size with
-  | none => k.freeThen none
-  | some b =>
-    let b := b.writeU64LE (r.readU64LE p)
-    if t == 249 then signatureTree r m k (r.copy (b.writeU64LE str) (p+32) str) (fuel-1) else
-    if t == 250 then
-      let b := r.copy (r.copy b (p+8) 8) (p+24) (size-24)
-      signatureTree r m k b (fuel-1)
+def sigEncodeChildren (r : Input) (m : Module) (slots : LinU32Buf) (cap : UInt64)
+    (digests : LinU32Vec) (b : LinBuf) (p i n : UInt64) :
+    Option (LinU32Buf × LinU32Vec × LinBuf) :=
+  if n = 0 then some (slots, digests, b) else
+  let v := r.readU64LE (p + 8 + 8 * i)
+  if v % 2 == 1 then
+    sigEncodeChildren r m slots cap digests ((b.push 1).writeU64LE v) p (i + 1) (n - 1)
+  else
+    let q := relocate m v
+    let (slots, s, found) := sigProbe slots cap (sigHash q.toUInt32 cap) q.toUInt32 cap
+    let idx := slots.get (s + 1)
+    if !found || idx == NONE_ID then slots.freeThen (digests.freeThen (b.freeThen none)) else
+    let (digests, b) := sigCopyDigest digests (b.push 0) idx
+    sigEncodeChildren r m slots cap digests b p (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by all_goals exact pred64_lt (by assumption)
+
+def sigDfs (r : Input) (m : Module) (t : SigTab) (k : LinU32Vec) (b : LinBuf) (fuel : UInt64) :
+    Option (SigTab × LinBuf) :=
+  if k.len == 0 then k.freeThen (some (t, b)) else
+  if fuel = 0 then k.freeThen (t.freeThen (b.freeThen none)) else
+  let top := k.len - 1
+  let task := k.get top
+  let k := k.truncate top
+  let leave := task &&& 1 != 0
+  let p := (task &&& 0xfffffffe).toUInt64
+  if leave then
+    let n := (r.getByte (p + 6)).toUInt64
+    let size := (r.readU16LE (p + 4)).toUInt64
+    let start := 8 + 8 * n
+    let need := 8 + (size - start) + 33 * n
+    match b.clear.reserve need with
+    | none => k.freeThen (t.freeThen none)
+    | some b =>
+      let b := r.copy (b.writeU64LE (r.readU64LE p)) (p + start) (size - start)
+      let ⟨slots, cap, count, digests⟩ := t
+      match sigEncodeChildren r m slots cap digests b p 0 n with
+      | none => k.freeThen none
+      | some (slots, digests, b) =>
+        let (b, d) := Sha256.hashLinBuf b
+        match sigPushDigest (joinSigTab slots cap count digests) p.toUInt32 d with
+        | none => k.freeThen (b.freeThen none)
+        | some t => sigDfs r m t k b (fuel - 1)
+  else
+    let ⟨slots, cap, count, digests⟩ := t
+    let (slots, s, found) := sigProbe slots cap (sigHash p.toUInt32 cap) p.toUInt32 cap
+    let old := slots.get (s + 1)
+    let t := joinSigTab slots cap count digests
+    if found then
+      if old == NONE_ID then k.freeThen (t.freeThen (b.freeThen none))
+      else sigDfs r m t k b (fuel - 1)
     else
-      match k.reserve n with
-      | none => b.freeThen none
-      | some k =>
-        match treeFields r m k (r.copy b (p+start) (size-start)) p n with
-        | none => none
-        | some (k,b) => signatureTree r m k b (fuel-1)
+      let hdr := r.readU64LE p
+      let tg := tag r p
+      if tg == 248 then
+        match byteArraySize r m p with
+        | none => k.freeThen (t.freeThen (b.freeThen none))
+        | some n =>
+          match b.clear.reserve (16 + n) with
+          | none => k.freeThen (t.freeThen none)
+          | some b =>
+            let b := r.copy ((b.writeU64LE hdr).writeU64LE n) (p + 24) n
+            let (b, d) := Sha256.hashLinBuf b
+            match sigPushDigest t p.toUInt32 d with
+            | none => k.freeThen (b.freeThen none)
+            | some t => sigDfs r m t k b (fuel - 1)
+      else if tg == 249 then
+        let str := stringSize r m p
+        if str == 0 then k.freeThen (t.freeThen (b.freeThen none)) else
+        match b.clear.reserve (16 + str) with
+        | none => k.freeThen (t.freeThen none)
+        | some b =>
+          let b := r.copy ((b.writeU64LE hdr).writeU64LE str) (p + 32) str
+          let (b, d) := Sha256.hashLinBuf b
+          match sigPushDigest t p.toUInt32 d with
+          | none => k.freeThen (b.freeThen none)
+          | some t => sigDfs r m t k b (fuel - 1)
+      else
+        let n := (r.getByte (p + 6)).toUInt64
+        let size := (r.readU16LE (p + 4)).toUInt64
+        let start := 8 + 8 * n
+        if tg >= 246 || size < start || size > remaining m p then
+          k.freeThen (t.freeThen (b.freeThen none))
+        else
+          match sigPut t p.toUInt32 NONE_ID with
+          | none => k.freeThen (b.freeThen none)
+          | some t =>
+            match k.reserve (n + 1) with
+            | none => t.freeThen (b.freeThen none)
+            | some k =>
+              match sigPushChildren r m (k.push (p.toUInt32 ||| 1)) p 0 n with
+              | none => t.freeThen (b.freeThen none)
+              | some k => sigDfs r m t k b (fuel - 1)
 termination_by fuel.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
-def signatureBytes (r : Input) (m : Module) (ci : Info) : Option LinBuf :=
+@[noinline] def signatureDigest (r : Input) (m : Module) (ci : Info) : Option Sha256.Digest :=
   let names := field r m ci.val 2
   if ci.kind != 2 || names == 0 then none else
-  match LinBuf.allocTag 712 512 with
+  match LinU32Buf.allocTag 712 1024 with
   | none => none
-  | some b =>
-    match LinU32Vec.allocTag 713 64 with
-    | none => b.freeThen none
-    | some k =>
-      let k := if names == 1 then k else k.push names.toUInt32
-      signatureTree r m (k.push ci.cv.toUInt32) b r.len
+  | some slots =>
+    match LinU32Vec.allocTag 713 2048 with
+    | none => slots.freeThen none
+    | some digests =>
+      let t := joinSigTab (slots.fill 0) 512 0 digests
+      match LinU32Vec.allocTag 716 128 with
+      | none => t.freeThen none
+      | some k =>
+        match LinBuf.allocTag 717 512 with
+        | none => t.freeThen (k.freeThen none)
+        | some b =>
+          let k := if names == 1 then k else k.push names.toUInt32
+          let k := k.push ci.cv.toUInt32
+          match sigDfs r m t k b r.len with
+          | none => none
+          | some (⟨slots, cap, _, digests⟩, b) =>
+            let (slots, s1, f1) := sigProbe slots cap (sigHash ci.cv.toUInt32 cap) ci.cv.toUInt32 cap
+            let idx1 := slots.get (s1 + 1)
+            if !f1 || idx1 == NONE_ID then slots.freeThen (digests.freeThen (b.freeThen none)) else
+            match b.clear.reserve 65 with
+            | none => slots.freeThen (digests.freeThen none)
+            | some b =>
+              let (digests, b) := sigCopyDigest digests b idx1
+              if names == 1 then
+                let (b, d) := Sha256.hashLinBuf (b.push 1)
+                slots.freeThen (digests.freeThen (b.freeThen (some d)))
+              else
+                let (slots, s2, f2) := sigProbe slots cap (sigHash names.toUInt32 cap) names.toUInt32 cap
+                let idx2 := slots.get (s2 + 1)
+                if !f2 || idx2 == NONE_ID then slots.freeThen (digests.freeThen (b.freeThen none)) else
+                let (digests, b) := sigCopyDigest digests (b.push 0) idx2
+                let (b, d) := Sha256.hashLinBuf b
+                slots.freeThen (digests.freeThen (b.freeThen (some d)))
+
+def writeDigest (b : LinBuf) (d : Sha256.Digest) : LinBuf :=
+  (((((((b.writeU32LE d.h0).writeU32LE d.h1).writeU32LE d.h2).writeU32LE d.h3).writeU32LE d.h4).writeU32LE d.h5).writeU32LE d.h6).writeU32LE d.h7
+
+def readDigest (b : LinBuf) (off : UInt64) : LinBuf × Sha256.Digest :=
+  let d : Sha256.Digest :=
+    ⟨b.readU32LE off, b.readU32LE (off + 4), b.readU32LE (off + 8), b.readU32LE (off + 12),
+     b.readU32LE (off + 16), b.readU32LE (off + 20), b.readU32LE (off + 24), b.readU32LE (off + 28)⟩
+  (b, d)
 
 -- The low bits are visited, requested, theorem, duplicate. Only duplicate
 -- theorems use the remaining bits, as a one-based signature offset.
 def checkDuplicate (r : Input) (m : Module) (ci : Info) (d : Directory) (flags : UInt32) :
     Option (Directory × UInt32) :=
   if flags &&& 8 == 0 then some (d,flags) else
-  match signatureBytes r m ci with
+  match signatureDigest r m ci with
   | none => d.freeThen none
-  | some temp =>
+  | some digest =>
     let key := (flags >>> 4).toUInt64
-    let sig := temp.toRoBytes
     let ⟨rows,b⟩ := d
     if key == 0 then
       let off := b.len+1
       if off >= 0x10000000 then rows.freeThen (b.freeThen none) else
-      match b.reserve (8+sig.len) with
+      match b.reserve 32 with
       | none => rows.freeThen none
       | some b =>
-        let b := (b.writeU64LE sig.len).copyFromRo sig 0 sig.len
-        some (⟨rows,b⟩,flags ||| (off.toUInt32 <<< 4))
-    else if b.readU64LE (key-1) != sig.len then rows.freeThen (b.freeThen none) else
-    let (b,ok) := equalComponent (single sig) b (key+7) 0 sig.len
-    if ok then some (⟨rows,b⟩,flags) else rows.freeThen (b.freeThen none)
+        some (⟨rows, writeDigest b digest⟩, flags ||| (off.toUInt32 <<< 4))
+    else
+      let (b, stored) := readDigest b (key - 1)
+      if stored.beq digest then some (⟨rows, b⟩, flags) else rows.freeThen (b.freeThen none)
 
 def streamConstants (r : Input) (m : Module) (idx : Index) (k : LinU32Vec)
     (decode root : Bool) (pos n : UInt64) : Option (Index × LinU32Vec) :=

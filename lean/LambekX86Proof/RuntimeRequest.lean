@@ -24,7 +24,7 @@ private theorem carry (x y : U64) (f : Flags) :
     omega
 
 def RequestOK (size align : U64) : Prop :=
-  size ≠ 0#64 ∧ align.toNat.isPowerOfTwo ∧ size.toNat + 16 + align.toNat < 2 ^ 64
+  size ≠ 0#64 ∧ align.toNat.IsPowerOfTwo ∧ size.toNat + 16 + align.toNat < 2 ^ 64
 
 variable {size align : U64}
 
@@ -32,7 +32,7 @@ private theorem checkLength (ready : ReadyHost e h A launch W)
     (bytes : checkScript view 346 (allocAligned.drop 7) = true) (code : Code view imgBase f v)
     (rip : a.rip = pc view imgBase 346) (arg : a.gpr.get .rdi = size)
     (al : a.gpr.get .rsi = align) (low : (pc view imgBase 423).toNat < 2^47)
-    (nz : size ≠ 0#64) (power : align.toNat.isPowerOfTwo)
+    (nz : size ≠ 0#64) (power : align.toNat.IsPowerOfTwo)
     (bad : ∀ b : IntRegs, b.rip = pc view imgBase 423 → b.gpr.get .rsp = a.gpr.get .rsp →
       ¬ RequestOK size align → PreservesCallee a b → Block h.config f W goal Q b v)
     (ok : ∀ b : IntRegs, b.rip = pc view imgBase 357 → b.gpr.get .rsp = a.gpr.get .rsp →

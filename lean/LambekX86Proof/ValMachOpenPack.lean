@@ -51,6 +51,7 @@ theorem Current.openPack {k ps pv q tok zs cs}
     simp [Ctx.runtime,childTrace.values hit,z]
   rw [pc,checkExpr] at chk
   case x_1 => intros; rename_i impossible; cases impossible
+  case x_2 => intros; rename_i impossible; cases impossible
   obtain ⟨⟨_,_⟩,select,next⟩ := option_bind_some chk
   cases select
   have go := step

@@ -159,10 +159,10 @@ def StringSlot (a b len : UInt64) : UInt32 :=
   if len == 11 && a == 0x724165747942666f && b == 0x796172 then 27 else -- String.ofByteArray
   0xffffffff
 
-def ByteArraySlot (a _b len : UInt64) : UInt32 :=
+def ByteArraySlot (a b len : UInt64) : UInt32 :=
   if len == 2 && a == 0x6b6d then 29 else -- ByteArray.mk
   if len == 4 && a == 0x657a6973 then 30 else -- ByteArray.size
-  if len == 8 && a == 0x74614e7341746567 then 31 else -- ByteArray.getAsNat
+  if len == 9 && a == 0x74614e7341746567 && b == 33 then 31 else -- ByteArray.getAsNat!
   0xffffffff
 
 def ArraySlot (a _b len : UInt64) : UInt32 :=
@@ -344,12 +344,12 @@ decreasing_by exact pred64_lt (by assumption)
 -- Lean 4.36 hashes applications with both full child words. Other
 -- composite constructors mix their child hashes with the new depth.
 def composite (t : UInt32) (x y z rx ry rz name idx : UInt64) : UInt64 × UInt64 :=
+  if t == ExprTag.mdata then (x, rx) else
   let d := 1 + maxWord (depth x) (maxWord (depth y) (depth z))
   let a := x &&& 0xffffffff
   let b := y &&& 0xffffffff
   let c := z &&& 0xffffffff
   let hash := if t == ExprTag.app then mix x y
-    else if t == ExprTag.mdata then mix d a
     else if t == ExprTag.proj then mix d (mix name (mix idx a))
     else if t == ExprTag.letE then mix d (mix a (mix b c))
     else mix d (mix a b)
@@ -458,13 +458,14 @@ def typesLoop (r : RoBytes) (s : Sections) (hdrs : LinBuf) (seen : LinU32Buf)
   if n = 0 then some (hdrs,seen) else
   let off := (r.readU32LE (p+8)).toUInt64
   let len := (r.readU32LE (p+12)).toUInt64
-  if off+2*len > s.na then hdrs.freeThen (seen.freeThen none) else
+  let fl := r.readU32LE (p+16)
+  if off+2*len > s.na || (fl &&& 0xffffff07) != 0 then hdrs.freeThen (seen.freeThen none) else
   match checkSignature r s hdrs seen p with
   | none => none
   | some (hdrs,seen) =>
     match ctorsLoop r s hdrs seen (s.aux+4*off) len with
     | none => none
-    | some (hdrs,seen) => typesLoop r s hdrs seen (p+16) (n-1)
+    | some (hdrs,seen) => typesLoop r s hdrs seen (p+20) (n-1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -480,7 +481,7 @@ def checkDecl (r : RoBytes) (s : Sections) (hdrs : LinBuf) (seen : LinU32Buf)
     (k name ty value count : UInt32) : Checked :=
   if k == DeclKind.induct then
     let p := s.aux + 4*value.toUInt64
-    if value.toUInt64 + 4*count.toUInt64 > s.na || r.readU32LE p != name then
+    if value.toUInt64 + 5*count.toUInt64 > s.na || r.readU32LE p != name then
       hdrs.freeThen (seen.freeThen none)
     else typesLoop r s hdrs seen p count.toUInt64
   else

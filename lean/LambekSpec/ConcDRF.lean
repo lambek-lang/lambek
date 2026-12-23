@@ -4246,7 +4246,9 @@ private theorem transfer (det : DetProg p) (tab : Table s.threads) (g : Good t) 
     refine done ⟨tab,entry.1,entry.2.1,?_⟩
     intro f m
     cases m with
-    | head => exact ⟨⟨(Bool.or_eq_false_iff.mp io).2,(Bool.or_eq_false_iff.mp mm).2,
+    | head =>
+      rw [Prog.uses] at io mm atom addr
+      exact ⟨⟨(Bool.or_eq_false_iff.mp io).2,(Bool.or_eq_false_iff.mp mm).2,
         (Bool.or_eq_false_iff.mp atom).2,(Bool.or_eq_false_iff.mp addr).2⟩,ctrl⟩
     | tail _ m => exact g.2.2 _ m
   case tailCall =>
@@ -4272,9 +4274,11 @@ private theorem transfer (det : DetProg p) (tab : Table s.threads) (g : Good t) 
     apply read; intro _ run
     have bound := Good.bind (t := t.advance _) g run
     have child := tab _ _ get
+    rw [Prog.uses] at io mm atom addr
     exact done ⟨tab.put child,⟨(Bool.or_eq_false_iff.mp io).2,(Bool.or_eq_false_iff.mp mm).2,
       (Bool.or_eq_false_iff.mp atom).2,(Bool.or_eq_false_iff.mp addr).2⟩,bound.2⟩
   case jp =>
+    rw [Prog.uses] at io mm atom addr
     obtain ⟨a,b⟩ := Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp io).2
     obtain ⟨d,e⟩ := Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp mm).2
     obtain ⟨f,g'⟩ := Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp atom).2
@@ -4285,8 +4289,10 @@ private theorem transfer (det : DetProg p) (tab : Table s.threads) (g : Good t) 
     apply jump tab _ _ _ (ctrl.jump _ _ hit)
     exact ⟨⟨io,mm,atom,addr⟩,{ctrl with loop := ctrl.saved j},g.2.2⟩
   case loop _ _ _ ps _ _ body =>
-    have ok : Safe body := ⟨(Bool.or_eq_false_iff.mp io).2,(Bool.or_eq_false_iff.mp mm).2,
-      (Bool.or_eq_false_iff.mp atom).2,(Bool.or_eq_false_iff.mp addr).2⟩
+    have ok : Safe body := ⟨(Bool.or_eq_false_iff.mp (by rw [Prog.uses] at io; exact io)).2,
+      (Bool.or_eq_false_iff.mp (by rw [Prog.uses] at mm; exact mm)).2,
+      (Bool.or_eq_false_iff.mp (by rw [Prog.uses] at atom; exact atom)).2,
+      (Bool.or_eq_false_iff.mp (by rw [Prog.uses] at addr; exact addr)).2⟩
     apply jump tab _ (ps.map Prod.fst,body) _ ok
     exact ⟨⟨io,mm,atom,addr⟩,{ctrl with loop := fun _ eq => by cases eq; exact ok},g.2.2⟩
   case contLoop =>
@@ -4296,6 +4302,7 @@ private theorem transfer (det : DetProg p) (tab : Table s.threads) (g : Good t) 
     apply read; rintro ⟨i,_,_,_⟩ run
     apply read; intro _ hit
     have ok := narrow det tab g ft cond arms pc _ run
+    rw [Prog.uses] at io mm atom addr
     exact done ⟨ok.1,⟨arm (Bool.or_eq_false_iff.mp io).2 hit,
       arm (Bool.or_eq_false_iff.mp mm).2 hit,arm (Bool.or_eq_false_iff.mp atom).2 hit,
       arm (Bool.or_eq_false_iff.mp addr).2 hit⟩,ok.2.2⟩

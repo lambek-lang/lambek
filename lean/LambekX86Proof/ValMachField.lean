@@ -61,6 +61,7 @@ theorem Current.field
   obtain ⟨seg,live,_,_,_,erased⟩ := fieldTypes mem
   rw [pc,checkExpr] at chk
   case x_1 => intros; rename_i impossible; cases impossible
+  case x_2 => intros; rename_i impossible; cases impossible
   obtain ⟨⟨t,v⟩,select,next⟩ := option_bind_some chk
   rw [RawMachine.transition,pc,h.table] at go
   dsimp only [Option.bind_eq_bind,Option.bind_some] at go

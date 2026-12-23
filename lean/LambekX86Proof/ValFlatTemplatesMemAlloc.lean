@@ -66,7 +66,7 @@ def refused (s : MSSACore) (d : Nat) : MSSACore :=
   {t.put d (.word 0) with attempts := s.attempts+1}
 
 theorem allocSuccess (size : core.word x = some u) (align : core.word z = some w)
-    (pow : w.toNat.isPowerOfTwo) (le : minA ≤ w.toNat)
+    (pow : w.toNat.IsPowerOfTwo) (le : minA ≤ w.toNat)
     (step : core.heap.allocBlock .w64 ptr.toNat u.toNat w.toNat false =
       some (core.heap.nextLoc,g)) :
     stepMSSAInstr ⟨p,limit⟩ (choose core {allocSuccess := true,allocAddr := some ptr.toNat})

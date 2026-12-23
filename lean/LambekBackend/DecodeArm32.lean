@@ -167,7 +167,9 @@ theorem pack_mod {r hi lo : Nat} (a : lo < r) : pack r hi lo % r = lo := by
 
 private theorem candidate_wide {c major p : Nat} (a : major < 16) (b : p < 0x1000000) :
     candidate (wide c major p) = dispatch c major p := by
-  rw [candidate, wide, pack_div b, pack_mod b, pack_div a, pack_mod a]
+  rw [candidate, wide, pack_div b, pack_mod b]
+  dsimp only
+  rw [pack_div a, pack_mod a]
 
 private theorem candidate_normal {c op p : Nat} (a : op < 256) (b : p < 0x100000)
     (k : op / 16 ≠ 10 ∧ op / 16 ≠ 11 ∧ op / 16 ≠ 15) :

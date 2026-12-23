@@ -113,8 +113,10 @@ private theorem linear (o : Ordinary h r) (s off n kind) :
 private theorem pages {a : U64} (can : Canon h a) (n kind) (P : Loc → Prop) :
     Head h P (Physical.locate a n ⟨kind,.user,.b64⟩) := by
   rw [Physical.locate]
+  dsimp only
   split
   · rw [Physical.locateLines]
+    dsimp only
     split
     · rw [Physical.locateInPage, Physical.translate,wrap64]
       exact .addr can

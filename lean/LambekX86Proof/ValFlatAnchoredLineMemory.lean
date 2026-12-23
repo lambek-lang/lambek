@@ -26,7 +26,7 @@ theorem Linear.memory {b : Base} {v : Option SimdWidth}
 theorem Linear.indexed {k : Nat}
     (ok : NativeLower.indexed store (.x86Gpr d) (.x86Gpr x) (.x86Gpr y) k n w none false =
       some xs) : Linear xs := by
-  rw [NativeLower.indexed] at ok
+  unfold NativeLower.indexed at ok
   obtain ⟨_,_,ok⟩ := Option.bind_eq_some_iff.mp ok
   split at ok
   all_goals

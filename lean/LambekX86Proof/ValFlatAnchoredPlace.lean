@@ -59,7 +59,7 @@ theorem Reached.placeLocal (path : Reached view l m base s) (safe : Safe view l 
     (inside : Inside (.step (.stackAlloc k n a d) next) fn.body)
     (bound : s.nextAddr ≤ 2^47) (usage : Usage s.toMSSACore sp top)
     (small : fr.spec.bytes ≤ pageBytes) (align : fr.spec.bytes ≠ 0 → fr.spec.align ≤ pageBytes)
-    (power : fr.spec.align.isPowerOfTwo) (pad : fr.spec.bytes ≠ 0 → sp % fr.spec.align = 0)
+    (power : fr.spec.align.IsPowerOfTwo) (pad : fr.spec.bytes ≠ 0 → sp % fr.spec.align = 0)
     (pos : 0 < sp) (lo : cursor ≤ sp) (hi : sp+fr.spec.bytes ≤ top)
     (locals : Locals (requirements m fn).stack fr sp s.heap s.stackSlots)
     (heap : PendingHeapRel fp v cursor top s.heap map)

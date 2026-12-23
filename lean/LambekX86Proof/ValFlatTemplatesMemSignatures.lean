@@ -68,7 +68,7 @@ info: LambekX86Proof.Flat.Mem.stackAlloc {view : ElfView} {p : MSSAProg} {l : Fl
   (rip : a.rip = pc view base i) (path : Inside (MSSAExpr.step (MSSAInstr.stackAlloc k n al d) next) fn.body)
   (slot : List.lookup k fr.stack = some off)
   (win : Window view p l f i j [NativeInstr.x (PhysInstr.leaDisp r X86Reg.rsp ↑off)]) (link : fr.link = true)
-  (power : fr.spec.align.isPowerOfTwo) (le : al ≤ fr.spec.align) (slotAlign : off % al = 0)
+  (power : fr.spec.align.IsPowerOfTwo) (le : al ≤ fr.spec.align) (slotAlign : off % al = 0)
   (size : off + n ≤ fr.spec.bytes) (idx : Indexed state.heap) (fresh : state.heap.getBlock state.heap.nextLoc = none)
   (unused : List.lookup k state.stackSlots = none) (space : state.stackUsed + rawPaddedStackBytes n al ≤ limit)
   (sep :
@@ -111,7 +111,7 @@ info: LambekX86Proof.Flat.Mem.stackAllocChecked {view : ElfView} {p : MSSAProg} 
   (rel : FlatStackRel view base img p fn pt fr root fp m state a v) (rip : a.rip = pc view base i)
   (path : Inside (MSSAExpr.step (MSSAInstr.stackAlloc k n al d) next) fn.body) (spec : f.native.frame = fr.spec)
   (lookup : List.lookup k fr.stack = some slot.offset) (mem : slot ∈ fr.spec.slots) (sz : max 1 n ≤ slot.size)
-  (align : slot.align.isPowerOfTwo) (le : al ≤ slot.align)
+  (align : slot.align.IsPowerOfTwo) (le : al ≤ slot.align)
   (win : Window view p l f i j [NativeInstr.x (PhysInstr.leaDisp r X86Reg.rsp ↑slot.offset)]) (idx : Indexed state.heap)
   (fresh : state.heap.getBlock state.heap.nextLoc = none) (unused : List.lookup k state.stackSlots = none)
   (space : state.stackUsed + rawPaddedStackBytes n al ≤ limit)

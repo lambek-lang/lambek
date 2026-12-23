@@ -83,7 +83,7 @@ theorem propagate {e} (safe : S e) (ww k) : S (pureProp ww k e) := by
     all_goals exact step.mpr ⟨ok,ih h _ _⟩
   | branch b es ih =>
     obtain ⟨ok,h⟩ := branch.mp safe
-    rw [pureProp]; split
+    rw [pureProp]; dsimp only; split
     · rename_i get; obtain ⟨_,_,hit⟩ := option_bind_some get; exact choose (ih h _ _) hit
     exact branch.mpr ⟨ok,ih h _ _⟩
   | call _ _ _ _ _ _ _ _ ih => exact call.mpr (ih (call.mp safe) _ _)

@@ -68,6 +68,7 @@ private theorem pagesAt {Q} (plain : Plain x.saved.user) (rs : s.Restarts x)
   by_cases fits : n ≤ pageBytes - la.toNat % pageBytes
   · rw [Nat.min_eq_left fits, ite_eq_left (by simp), Physical.locateLines]
     have whole := start (n := n) (by unfold pageBytes at *; omega)
+    dsimp only
     split
     · exact whole.wp rs k
     next crosses =>

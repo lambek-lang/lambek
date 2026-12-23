@@ -77,6 +77,7 @@ theorem hidden {b : NativeFrame} {size : Nat}
 theorem extract (plan : frame .x86_64 fn needs = .ok fr) :
     ∃ start stop, Bounds fn fr start stop := by
   rw [frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

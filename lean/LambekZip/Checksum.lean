@@ -1743,7 +1743,9 @@ theorem crc32Table_correct (i : UInt8) :
   crc32T0_correct i
 
 theorem crcWord_slice (c : UInt32) (w : UInt64) : crcWord c w = crc32Slice8 c w := by
-  rw [crcWord, crcLookup0, crc32T7_correct, crc32T6_correct, crc32T5_correct, crc32T4_correct,
+  rw [crcWord]
+  dsimp only
+  rw [crcLookup0, crc32T7_correct, crc32T6_correct, crc32T5_correct, crc32T4_correct,
       crc32T3_correct, crc32T2_correct, crc32T1_correct, crc32T0_correct]
   simp only [crc32Slice8, crc32Slice4, UInt32.xor_assoc]
 
@@ -1777,7 +1779,11 @@ theorem crcStep16_eq (c : UInt32) (w v : UInt64) :
   simp only [crc32Slice4, UInt32.xor_assoc]
 
 theorem crcStep_eq (c : UInt32) (b : UInt8) :
-    crcStep c b = crc32ByteTable c b := by rw [crcStep, crcLookup0, crc32T0_correct]; rfl
+    crcStep c b = crc32ByteTable c b := by
+  rw [crcStep]
+  dsimp only
+  rw [crcLookup0, crc32T0_correct]
+  rfl
 
 theorem pred64_nat {n : UInt64} (h : n ≠ 0) : (n-1).toNat + 1 = n.toNat := by
   have hp : 1 ≤ n.toNat := Nat.pos_of_ne_zero fun e => h (UInt64.toNat_inj.mp e)

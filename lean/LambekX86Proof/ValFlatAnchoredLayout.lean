@@ -12,6 +12,7 @@ theorem extract (plan : frame .x86_64 fn r = .ok fr) :
     ∃ (s z : State), forIn r.stack s place = .ok z ∧ fr.stack = z.2 ∧
       z.1.bytes ≤ fr.spec.bytes ∧ z.1.align = fr.spec.align := by
   rw [frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

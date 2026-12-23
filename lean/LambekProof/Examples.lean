@@ -150,9 +150,13 @@ theorem enterLoop {w : ExistsWits} (tc : w.cells.filterMap (fun (i,c) =>
     (slots : t.record x = v) (body : Checked p f b v e y z u) :
     Checked p f x t (.loop vs cs w ds es q e) y z u := by
   constructor
-  · rw [verifyExpr,tc,tp,move,Option.bind_eq_bind,Option.bind_some,bind]
+  · rw [verifyExpr,tc,tp]
+    dsimp only
+    rw [move,Option.bind_eq_bind,Option.bind_some,bind]
     exact body.1
-  · rw [RawFuncTypes.collect,tc,tp,move,Option.bind_eq_bind,Option.bind_some,bind,slots]
+  · rw [RawFuncTypes.collect,tc,tp]
+    dsimp only
+    rw [move,Option.bind_eq_bind,Option.bind_some,bind,slots]
     exact body.2
 
 /-- Both examples have a back edge on success and a return on failure. -/

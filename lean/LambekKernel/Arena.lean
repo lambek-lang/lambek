@@ -48,7 +48,7 @@ end ExprHeader
 
 namespace Arena
 
-def cacheN : UInt64 := 32768
+def cacheN : UInt64 := 65536
 def walkN : UInt64 := 16384
 def consN : UInt64 := 65536
 def walkBase : UInt64 := 16 * cacheN

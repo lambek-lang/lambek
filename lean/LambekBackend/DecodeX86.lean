@@ -399,6 +399,7 @@ private theorem prefixed_scan (pre : UInt8) (word wide : Bool) (r x b : Nat) (fo
     exact h.2
   have base : scanRex word (v::vs) = dispatch word false ⟨0,0,0⟩ (v::vs) := by
     rw [scanRex]
+    dsimp only
     rw [no]
     rfl
   unfold rex

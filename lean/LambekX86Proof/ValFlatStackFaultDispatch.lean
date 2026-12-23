@@ -52,7 +52,9 @@ private theorem write {loc : Sem Loc} (w : U64)
     rfl
   have store : Physical.store env.cpu .ordinary .plain l w =
       Prog.request (.store .plain (l.place w)) := by
-    rw [Physical.store,Physical.split,whole]
+    rw [Physical.store,Physical.split]
+    dsimp only
+    rw [whole]
     rfl
   refine ⟨l.place w,by rw [Loc.place_loc]; exact List.mem_range'.mpr ⟨0,by decide,by simp⟩,?_⟩
   change ∃ _, (Physical.store env.cpu .ordinary .plain l w).bind _ = _

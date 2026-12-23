@@ -173,7 +173,9 @@ theorem Current.compare {low : Nat} {root : RawState} {lp : Labels}
     change RawMachine.narrow p c.ft {} r _ = _ at eq
     rw [nar] at eq
     cases eq
-    rw [checkExpr,site] at chk
+    rw [checkExpr.eq_def] at chk
+    dsimp only at chk
+    rw [site] at chk
     have lookup := pruned (i := 0) (j := k)
       (u := {u with used := u.used+1}) (q := .brLtIdx i j n b d pre one post rem)
       (c := c) (m := s.expr) (z := z) (by rw [Nat.zero_add]; exact chk) get

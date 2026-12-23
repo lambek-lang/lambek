@@ -9,152 +9,126 @@
 Research preview. Maintained and accepting contributions!
 
 Lambek is a formally verified, GC-free, zero-reference-counting systems compiler
-stack built in Lean 4. It targets bare-metal and freestanding native execution
-with zero hidden allocations, copies, or destructors, combining a minimal
-categorical intermediate representation (**LambekIR**) with a standalone
-proof-checking waist (**LambekKernel**).
+stack built in Lean 4. It compiles pure Lean 4, Isabelle/HOL, and its own
+`.lbk`/`.lbkc` surface language through a minimal substructural IR
+(**LambekIR**) into freestanding, zero-libc native binaries — with zero hidden
+allocations, copies, or destructors — paired with a standalone proof-checking
+waist (**LambekKernel**).
 
-See [SPEC-LAMBEK-IR.md](SPEC-LAMBEK-IR.md) for the self-contained normative
-specification and machine-checked Lean interfaces.
+See [SPEC-LAMBEK-IR.md](SPEC-LAMBEK-IR.md) for the normative specification and
+machine-checked Lean interfaces.
 
-## TCB and Limitations
+## Highlights
 
-Lambek is an early research preview with much left to do, and there are still a
-lot of performance optimizations left on the table across the optimizer,
-register allocator, and native backends.
-
-- **Proved end-to-end to machine code:** Closed, single-threaded, scalar x86-64
-  Linux ELFs (`compileNativeElfCertified`) are proved correct against
-  Anthropic's `x86-model` (`X86.User.Linux.Correct`) via post-link translation
-  validation — taking the native compiler, register allocator, and ELF linker
-  out of the TCB on that path (assuming an eager, non-demand-paged host
-  allocator and allowing honest `ENOMEM`/stack-guard aborts).
-- **Proved at the IR / validator level, not yet to hardware binaries:**
-  Concurrency/weak-memory (`ConcMachine`, DRF, placement independence, parallel
-  determinism), SIMD, `aarch64` / `armv6` / `thumbv8m` / `riscv32`, LLVM, Wasm,
-  and the non-`Solo` runtime stubs (`clone`/`futex`, non-x86 runtimes).
-- **Unverified (in the TCB or oracle layer):**
-  - **Frontends & extractors:** Lean 4, Isabelle/HOL, and `.lbk` extractors are
-    not yet certifying (no proof yet that source semantics match extracted
-    LambekIR; `.lbk` is still M0-sized). Emitted optimization certificates
-    (`.kexp`) are re-checked against the exact extracted IR.
-  - **Standalone `LambekKernel`:** Audited for axiom shapes, 33 magic-reducer
-    hashes, and `--spec-hash` pinning, but not itself proved sound against
-    Lean's metatheory.
-  - **Host trust:** Lean 4.36's kernel (TCB proofs use standard
-    `{propext, Classical.choice, Quot.sound}` with computable `Quot`-free defs
-    and zero `sorry`/`unsafe`/`partial`), `x86-model`, the `lambek`
-    CLI/ELF/runtime glue, and Linux/hardware.
+- **End-to-end verified x86-64 machine code:** Closed, single-threaded scalar
+  x86-64 Linux ELFs are proved correct down to machine bytes against Anthropic's
+  `x86-model` via post-link translation validation, taking the native compiler,
+  register allocator, and ELF linker out of the TCB on that path.
+- **Bit-identical self-hosting (including 32-bit embedded):** The compiler
+  self-hosts to a fixed point (`stage0 == stage1 == stage2`) with bit-for-bit
+  identical output across `x86_64`, `aarch64`, Wasm32, and a 512 MiB Raspberry
+  Pi Zero W (`armv6`) — zero libc, zero swap
+  ([self-hosting report](examples/selfhost_report.md),
+  [Pi Zero report](examples/rpi0_report.md)).
+- **Real GC-free, 0-RC systems workloads:**
+  - **`LambekZip`:** Pure Lean 4 deflate/inflate compiled to freestanding native
+    code, benchmarked against `zlib`, `zlib-ng`, and `libdeflate` on the Silesia
+    corpus ([Silesia](examples/silesia_bench_report.md),
+    [cross-arch report](examples/lambek_zip_bench_report.md)).
+  - **`LambekKernel`:** Standalone parallel 0-RC proof kernel auditing `.olean`,
+    `.kexp`, and `lean4export` `--ndjson` certificates
+    ([kernel report](examples/lambek_kernel_report.md)).
+  - **Isabelle/HOL extraction:** Freestanding Introsort and binary LRAT SAT
+    proof checking ([Introsort](examples/isabelle_introsort_report.md),
+    [LRAT](examples/isabelle_lrat_bench_report.md)).
+- **Multi-target freestanding codegen:** Validated native backends for
+  `x86_64` and `aarch64` (Linux ELF64 and macOS Mach-O), Linux `armv6`, and
+  bare-metal 32-bit `thumbv8m` (Cortex-M33) and `riscv32` (Hazard3/RP2350),
+  plus optimizing LLVM IR and direct structured Wasm32 emitters.
 
 ## Architecture
 
 Lambek is structured as a **dual hourglass**:
 
-- **Program frontends**
-  - **`.lbk` (`LambekLang`)**: Surface systems language with explicit linear
-    capability rails (`#`/`##`) and a predicative constructive simple type
-    theory (**`pSTT`**) proof checker.
-  - **Lean 4 (`LambekExtract`)**: Extracts pure 0-RC Lean 4 (`LCNF .base`)
-    directly into LambekIR.
+- **Frontends**
+  - **`.lbk` / `.lbkc` (`LambekLang`)**: Surface systems language with explicit
+    linear capability rails (`#`), erased proof rails (`##`) checked by a
+    predicative simple type theory (`pSTT`), and LIR-faithful data declarations
+    ([`lir_data.lbkc`](examples/lir_data/README.md)) — plus an Emacs major mode
+    in [`editors/emacs/`](editors/emacs/README.md).
+  - **Lean 4 (`LambekExtract`)**: Extracts pure 0-RC Lean 4 directly into
+    LambekIR.
   - **Isabelle/HOL (`LambekExtract/Isabelle`, `isabelle/`)**: Extracts
     Isabelle/HOL `Thingol` definitions into LambekIR.
-- **Program waist (`LambekIR` — `LambekSpec`)**
-  - Strict 2-sort Benton LNL typing context `Γ ∣ Δ` pairing immutable Cartesian
-    SSA values (`ValTy`) with strictly linear 0-bit separating capabilities
-    (`CapTy`), plus explicit contraction/weakening (`dupImm`/`dropImm`) for
-    eternal (`imm`) capabilities.
-  - Canonical positive-dyadic + idempotent `imm` separation algebra (`PCM`),
-    unified `PoolMode.{rw, ro}` arenas and reversible read-only borrow pools,
-    purely geometric `ContainerLayout`s, existential `PackDecl`s with niche
-    elision, and structured Join-Point ANF (`12` `Expr` constructors) preserved
-    through register allocation.
-  - Single decidable verifier (`verifyProg`), weak-memory `ConcMachine`
-    semantics directly over structured `Expr` (collapsing to `RawHeap` under
-    `Solo`), certified `RichFacts` metadata, verified concurrent optimization
-    passes (`fullOptProg`, `certMemOptProg`), and a proved-bijection canonical
-    binary codec (`.lirb`), paired with the human-readable `.lirt` text format
-    in `LambekText`.
+- **Program waist (`LambekIR`)**
+  - Strict Linear/Non-Linear context `Γ ∣ Δ` pairing immutable SSA values with
+    0-bit linear separating capabilities (fractional/dyadic shares plus eternal
+    `imm` shares with explicit contraction and weakening).
+  - Unified arena and reversible read-only borrow pools, purely geometric
+    container layouts, existential packs with niche elision, and structured
+    Join-Point ANF preserved through register allocation.
+  - Single decidable verifier, weak-memory concurrent semantics (collapsing to
+    sequential heap semantics for single-threaded programs), verified
+    optimization passes, and canonical binary/text codecs (`.lirb` / `.lirt`).
 - **Proof waist (`LambekProof`, `LambekKernel`)**
-  - Weakest-precondition reasoning (`RawWP`, `CallWP`), verified VC generation
-    (`VCGen`), certified fact bundles (`CertFacts`), and Solo/concurrent
-    dead-arm erasure certificates (`ClosedDeadArmBundle`, `ConcDeadArmBundle`).
-  - Standalone 0-RC proof checker (`LambekKernel`) auditing `.olean` / `.kexp`
-    certificates with explicit axiom policies (`none`, `propext`,
-    `constructive`, `std`) and SHA-256 specification pinning.
-- **Backends (`LambekBackend`, `LambekOracles`, `LambekEmit`, `runtime/`)**
-  - **Validated native compiler (`lambek_native`)**: Targets `x86_64` and
-    `aarch64` (`w64`, Linux ELF64 and Darwin arm64 Mach-O), hosted 32-bit Linux
-    ARM EABI `armv6` (Raspberry Pi Zero / ARMv6KZ A32), and bare-metal 32-bit
-    `thumbv8m` (Cortex-M33) and `riscv32` (Hazard3 RV32IMA+Zba+Zbb),
-    using untrusted solvers checked by five decidable validators (`V1`–`V5`)
-    and `checkMach`, with bijective/left-inverse ISA & SIMD instruction codecs
-    and freestanding syscall / bare-metal runtimes (`runtime/`).
-  - **LLVM & Wasm32**: Host LLVM IR emitter (`LambekEmit/EmitLLVM`, consuming
-    verified `RichFacts`) and verified-input Wasm32 emitter (`EmitWasm`, direct
-    structured `block`/`loop`/`br` with no Relooper).
+  - Weakest-precondition reasoning, verified VC generation, certified fact
+    bundles, and dead-arm erasure certificates.
+  - Standalone 0-RC proof kernel (`LambekKernel`) auditing `.olean`, `.kexp`,
+    and `--ndjson` certificates under explicit axiom policies (`none`,
+    `propext`, `constructive`, `std`, `allow`) with SHA-256 specification
+    pinning.
+- **Backends**
+  - **Validated native compiler (`lambek_native`)**: Untrusted compilation,
+    scheduling, and linking checked by decidable validators and bijective /
+    left-inverse ISA codecs, paired with freestanding syscall and bare-metal
+    runtimes (`runtime/`).
+  - **LLVM & Wasm32**: LLVM IR emitter consuming verified IR facts, and a
+    verified-input structured Wasm32 emitter.
 
-## Verification & Trusted Computing Base
+## Verification & TCB
 
-`LambekCheck` audits every `.lean` file under `LambekSpec`, `LambekBackend`,
-and `LambekProof` via a fail-closed directory walk:
+Lambek is an early research preview — substantial optimization headroom and
+engineering work remain across the optimizer, register allocator, native
+backends, and surface language.
 
-- **Axiom & hygiene gate**: Every audited declaration (public, private,
-  generated, and test) must stay within standard Lean 4 axioms
-  `{propext, Classical.choice, Quot.sound}` — with zero `Mathlib`, `sorry`,
-  `admit`, custom `axiom`, `Lean.ofReduceBool`, `Lean.trustCompiler`,
-  `native_decide`, user-written `unsafe`/`partial`, or compiled-code overrides
-  (`@[implemented_by]`, `@[extern]`, `@[export]`, `@[init]`, `@[builtin_init]`).
-- **Computability gate**: Every executable `def` in audited modules must
-  satisfy `!Lean.isNoncomputable` and have a `Quot`-free LCNF `.base` body.
-- **Key proved results** (see [SPEC-LAMBEK-IR.md §6](SPEC-LAMBEK-IR.md#6-verified-theorems-and-open-obligations)
+- **Proved in Lean 4** (see
+  [SPEC-LAMBEK-IR.md §6](SPEC-LAMBEK-IR.md#6-verified-theorems-and-open-obligations)
   for full statements and open obligations):
-  - Concurrent memory/type safety (`conc_sound_no_stuck`), trap freedom and
-    progress (`conc_trap_free`, `conc_progress`), typed data-race freedom
-    (`conc_typed_drf`), single-thread collapse (`conc_solo_collapse`), parallel
-    determinism (`par_drf_deterministic_verified`), and placement independence
-    (`placement_independent`).
-  - Concurrent refinement of the full optimization pipeline (`fullOptProg_refines`,
-    `certMemOptProg_refines_conc`), sound VCGen (`vcgen_sound`), and
-    Solo/concurrent dead-arm erasure (`concDeadArmPlan_sound`).
-  - Native validation (`compileNative_sound`, `compileNativeCertified_sound`,
-    `compileNative_zero_ghosts`, `compileNative_zero_lse_aarch64`,
-    `compileNative_regdep_zero_barrier_*`), Solo seed lowering soundness
-    (`seedX86_conc_solo_sound_verified`), ISA and IR codec round trips, and
-    operational `PhysMachineTSO` / `PhysMachineA64` memory-model theorems.
-  - **End-to-end x86-64 Linux ELF bridge (`LambekX86Proof`)**: Independently
-    audited by `LambekX86Check` against `x86-model`, proving partial and total
-    correctness (`lambek_native_elf_correct`) for `compileNativeElfCertified`
-    on closed Solo scalar programs.
+  - **Core IR & concurrency:** Memory and type safety, trap freedom and
+    progress, typed data-race freedom (DRF), single-thread collapse, parallel
+    determinism, placement independence, and concurrent refinement of the
+    optimization pipeline.
+  - **Proofs & native validation:** Sound VC generation, certified dead-arm
+    erasure, native translation validation, zero-ghost / zero-barrier lowering
+    properties, and ISA/IR codec round-trips.
+  - **End-to-end machine code (`LambekX86Proof`):** Partial and total
+    correctness (`lambek_native_elf_partial`, `lambek_native_elf_correct`) of
+    certified closed, single-threaded scalar x86-64 Linux ELFs against
+    `x86-model`.
+- **Automated trust gates:** `LambekCheck` (covering `LambekSpec`,
+  `LambekBackend`, and `LambekProof`) and `LambekX86Check` (`LambekX86Proof`)
+  enforce standard Lean axioms only (`{propext, Classical.choice, Quot.sound}`),
+  with zero `Mathlib`, `sorry`, `unsafe`, `partial`, or compiler overrides, and
+  computable `Quot`-free executable definitions.
+- **Still in the TCB / not yet proved to binaries:**
+  - **IR / validator level only:** Concurrency/weak-memory, SIMD, `aarch64`,
+    `armv6`, `thumbv8m`, `riscv32`, LLVM, Wasm32, and multi-threaded or non-x86
+    runtime stubs are not yet proved down to hardware binaries.
+  - **Frontends & standalone kernel:** Lean 4, Isabelle/HOL, and `.lbk`/`.lbkc`
+    extractors are not yet certifying (emitted optimization certificates are
+    re-checked against the exact extracted IR). `LambekKernel` audits axiom
+    shapes and pinned prelude hashes, but is not itself proved sound against
+    Lean's metatheory.
+  - **Host stack:** Lean 4.38's kernel, `x86-model`, the `lambek`
+    CLI/ELF/runtime glue, and Linux/hardware.
 
-## Quick Start
+## Getting Started
 
-Requires Lean `4.36.0` (pinned in [lean-toolchain](lean-toolchain)) and Python 3.
+### Try it with Docker (no Lean or Isabelle install)
 
-```sh
-# Build and run the trusted specification, backend, and proof audit
-lake build LambekCheck
-
-# Run the strict source & compiled-module trust scan
-python3 tools/check_constructive.py --strict
-
-# Verify SPEC-LAMBEK-IR.md interface excerpts against compiled .olean files
-python3 tools/LeanOverview/spec_sync.py --check-scaffold
-
-# Build the unified CLI and standalone tools
-lake build lambek lambek_native lambek_lang lambek_vm
-```
-
-To build the independent x86-64 ELF machine-code proof audit (requires the
-`x86-model` packages configured in [lakefile.toml](lakefile.toml)):
-
-```sh
-lake build LambekX86Check
-```
-
-To try the self-hosting compiler and all four freestanding Hello World ELFs
-(`.lirt`, Lean 4, Isabelle/HOL, and `.lbk`) without installing Lean or Isabelle
-locally, use the multi-stage [Dockerfile](Dockerfile) (see
-[examples/hello/README.md](examples/hello/README.md) for details):
+The multi-stage [Dockerfile](Dockerfile) self-hosts `lambekc` and compiles and
+runs all four freestanding Hello World ELFs (`.lirt`, Lean 4, Isabelle/HOL, and
+`.lbk` — see [examples/hello/README.md](examples/hello/README.md)):
 
 ```sh
 docker build -t lambek-selfhost .
@@ -164,23 +138,49 @@ docker run --rm lambek-selfhost
 docker build --build-arg SELFHOST_OPT=1 --build-arg SELFHOST_STAGES=2 -t lambek-selfhost .
 ```
 
+### Build and verify locally
+
+Requires Lean 4.38 (pinned in [lean-toolchain](lean-toolchain)) and Python 3.
+
+```sh
+# Build the unified CLI and standalone tools
+lake build lambek lambek_native lambek_lang lambek_vm
+
+# Check the proof spec and compile a freestanding Hello World (zero libc)
+.lake/build/bin/lambek build --lbk examples/hello/hello.lbk --check-spec -o /tmp/hello
+/tmp/hello
+
+# Run the full TCB, constructive, and spec-sync audits
+lake build LambekCheck
+python3 tools/check_constructive.py --strict
+python3 tools/LeanOverview/spec_sync.py --check-scaffold
+```
+
+To run the independent x86-64 ELF machine-code proof audit (requires the
+`x86-model` packages configured in [lakefile.toml](lakefile.toml)):
+
+```sh
+lake build LambekX86Check
+```
+
 ## Repository Layout
 
 | Path | Role |
 |---|---|
 | [SPEC-LAMBEK-IR.md](SPEC-LAMBEK-IR.md) | Normative LambekIR specification and checked Lean interface excerpts |
-| `lean/LambekSpec/` | Core calculus, PCM, verifier, `RawMachine`/`ConcMachine`, soundness theorems, `RichFacts`, verified `Passes`, and `.lirb` binary codec |
-| `lean/LambekBackend/` | Target ISA specs & codecs (`x86_64`, `aarch64`, `armv6`, `thumbv8m`, `riscv32`), native validators (`V1`–`V5`, `checkMach`), `SeedX86`/`SeedAArch64`, `EmitWasm`, and `PhysMachineTSO`/`PhysMachineA64` |
-| `lean/LambekProof/` | Weakest-precondition logic (`RawWP`/`CallWP`), `VCGen`, `CertFacts`, and Solo/concurrent dead-arm certificates |
+| `lean/LambekSpec/` | Core calculus, PCM, verifier, concurrent/sequential semantics, verified passes, and `.lirb` codec |
+| `lean/LambekBackend/` | Target ISA specs & codecs (`x86_64`, `aarch64`, `armv6`, `thumbv8m`, `riscv32`), native validators, `EmitWasm`, and physical memory models |
+| `lean/LambekProof/` | Weakest-precondition logic, VCGen, certified facts, and dead-arm certificates |
 | `lean/LambekCheck.lean` | Fail-closed TCB audit covering `LambekSpec`, `LambekBackend`, and `LambekProof` |
 | `lean/LambekX86Proof/` & `lean/LambekX86Check.lean` | End-to-end Solo x86-64 Linux ELF proofs against `x86-model` and audit gate |
-| `lean/LambekLang/` | `.lbk` frontend and predicative simple type theory (`PSTT`) proof checker |
+| `lean/LambekLang/` | `.lbk`/`.lbkc` frontend and predicative simple type theory (`pSTT`) proof checker |
 | `lean/LambekExtract/` & `isabelle/` | Lean 4 LCNF and Isabelle/HOL `Thingol` extractors |
-| `lean/LambekKernel/` & `lean/LambekKexp/` | Standalone 0-RC proof kernel and `.kexp` certificate quoting/merging |
-| `lean/LambekOracles/`, `lean/LambekEmit/`, `lean/LambekTool/` | Untrusted linkers (ELF64/ELF32/Mach-O/UF2), `EmitLLVM`, parallel compiler driver, and `lambek` CLI |
-| `lean/LambekStd/`, `lean/LambekZip/`, `lean/LambekVM/`, `lean/LambekText/`, `lean/LambekFixtureTests/` | 0-RC standard library, verified deflate/inflate benchmark, interpreter/litmus VM, `.lirt` text format, and non-TCB `.lirt` fixture tests |
-| `runtime/` | Freestanding Linux (`x86_64`/`aarch64`/`armv6`), Cortex-M, RISC-V, and LLVM runtime bundles |
-| `tests/`, `examples/`, `docker/`, `tools/` | End-to-end test suites, four-frontend [Hello Worlds](examples/hello/README.md) & self-hosting [Dockerfile](Dockerfile), benchmark reports, and trust/spec-sync tooling |
+| `lean/LambekKernel/` & `lean/LambekKexp/` | Standalone 0-RC proof kernel (`.olean`, `.kexp`, `--ndjson`) and certificate tooling |
+| `lean/LambekOracles/`, `lean/LambekEmit/`, `lean/LambekTool/` | Linkers (ELF64/ELF32/Mach-O/UF2), LLVM emitter, parallel compiler driver, and `lambek` CLI |
+| `lean/LambekStd/`, `lean/LambekZip/`, `lean/LambekVM/`, `lean/LambekText/`, `lean/LambekFixtureTests/` | 0-RC standard library, deflate/inflate benchmark, interpreter/litmus VM, `.lirt` text format, and fixture tests |
+| `runtime/` | Freestanding Linux (`x86_64`/`aarch64`/`armv6`), Cortex-M, RISC-V, and LLVM runtimes |
+| `editors/` | Editor support, including Emacs [`lambek-mode`](editors/emacs/README.md) for `.lbk`/`.lbkc` |
+| `tests/`, `examples/`, `docker/`, `tools/` | Test suites, [Hello Worlds](examples/hello/README.md), [Dockerfile](Dockerfile), benchmark reports, and audit/spec-sync tooling |
 
 ## Contributing & License
 
@@ -250,6 +250,9 @@ programming languages, formal verification, and systems engineering:
   Lawrence Paulson, Makarius Wenzel, Florian Haftmann, and Peter Lammich
   (Isabelle/HOL, `Thingol`, and Imperative/HOL / Sepref); and Anthropic's
   `x86-model` (and `rattle` contract/certificate ideas).
+- **Bootstrapping:**
+  The Racket contributors, for building Racket, which was used to bootstrap
+  Lambek.
 - **AI models:**
   Development, proof engineering, auditing, and documentation of Lambek 0.2 were
   assisted extensively by `google/gemini-4-neon` and `openai/gpt-6.3-astra`.

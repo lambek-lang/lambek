@@ -49,6 +49,7 @@ structure InductType where
   name : UInt32
   typeExprId : UInt32
   ctors : Array (UInt32 × UInt32)
+  flags : UInt32 := 0
 
 structure KexpBuilder where
   bytes : ByteArray := .empty
@@ -188,7 +189,7 @@ def addInduct (builder : KexpBuilder) (first : InductType) (rest : Array InductT
     let ctors := member.ctors.foldl (fun words ctor => (words.push ctor.1).push ctor.2) #[]
     let (next, off) := result.addAux ctors
     result := next
-    types := types ++ #[member.name, member.typeExprId, off, member.ctors.size.toUInt32]
+    types := types ++ #[member.name, member.typeExprId, off, member.ctors.size.toUInt32, member.flags]
   let (packed, off) := result.addAux types
   return packed.addDecl DeclKind.induct first.name lparams numParams off isUnsafe.toUInt32
     (rest.size + 1).toUInt32

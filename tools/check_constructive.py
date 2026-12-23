@@ -179,6 +179,9 @@ run_cmd do
   let mut total := 0
   let mut priv := 0
   let mut baseChecked := 0
+  let checkEnv := env.setExporting false
+  let checked := checkEnv.checked.get
+  let mut visited : Std.HashSet Name := {}
   let direct := env.header.imports.foldl (fun (s : NameSet) i => s.insert i.module) {}
   for idx in [:env.header.moduleNames.size] do
     let m := env.header.moduleNames[idx]!
@@ -210,9 +213,50 @@ run_cmd do
                 (← liftCoreM (Meta.isRecursiveDefinition base)) do
               logError m!"{m}: non-recursive unsafe helper {ci.name}"
       else
-        let axs ← liftCoreM <| Lean.collectAxioms ci.name
-        if axs.any (!allowedAxioms.contains ·) then
-          logError m!"forbidden axioms in {m}, {ci.name}: {axs}"
+        if !visited.contains ci.name then
+          let mut stack : Array Name := #[ci.name]
+          while h : stack.size > 0 do
+            let c := stack[stack.size - 1]
+            stack := stack.pop
+            if visited.contains c then continue
+            visited := visited.insert c
+            match checked.find? c with
+            | some (.axiomInfo v) =>
+              if (checkEnv.getModuleIdxFor? c).isSome &&
+                  !(Lean.getOriginalConstKind? checkEnv c matches some .axiom) then
+                logError m!"unresolved imported body in {m}, {ci.name}: {c}"
+              else if !allowedAxioms.contains c then
+                logError m!"forbidden axiom in {m}, {ci.name}: {c}"
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.defnInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+              for n in v.value.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.thmInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+              for n in v.value.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.opaqueInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+              for n in v.value.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.quotInfo _) => pure ()
+            | some (.ctorInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.recInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+            | some (.inductInfo v) =>
+              for n in v.type.getUsedConstants do
+                if !visited.contains n then stack := stack.push n
+              for ctor in v.ctors do
+                if !visited.contains ctor then stack := stack.push ctor
+            | none => pure ()
         if ci matches .defnInfo _ then
           if Lean.isNoncomputable env ci.name && !noncomputableSpecModules.contains m then
             logError m!"{m}: executable def {ci.name} is noncomputable"

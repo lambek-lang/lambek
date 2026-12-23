@@ -172,7 +172,7 @@ theorem sretLoad {disp result : U64}
 
 omit ready code in
 theorem frameRoundDown {x align : U64}
-    (power : align.toNat.isPowerOfTwo) (multiple : 16 ∣ align.toNat)
+    (power : align.toNat.IsPowerOfTwo) (multiple : 16 ∣ align.toNat)
     (aligned : x.toNat % 16 = 0) :
     (x &&& -align).toNat % align.toNat = 0 ∧
       ∃ pad, pad ≤ align.toNat - 16 ∧ (x &&& -align).toNat + pad = x.toNat := by
@@ -186,7 +186,7 @@ theorem frameRoundDown {x align : U64}
 theorem alignFrame {align : U64}
     (ins : At view off n (opI .and .b64 .rsp (-align)))
     (rip : a.rip = pc view base off)
-    (power : align.toNat.isPowerOfTwo) (multiple : 16 ∣ align.toNat)
+    (power : align.toNat.IsPowerOfTwo) (multiple : 16 ∣ align.toNat)
     (aligned : (a.gpr.get .rsp).toNat % 16 = 0)
     (k : ∀ b : IntRegs, b.rip = pc view base (off+n) →
       (b.gpr.get .rsp).toNat % align.toNat = 0 →

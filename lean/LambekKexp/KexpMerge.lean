@@ -112,7 +112,7 @@ private def Source.inductType (src : Source) (names exprs : Ids) (pos : Nat) : I
   for index in [:(src.aux (pos+3)).toNat] do
     let ctor := start + ctorWords * index
     ctors := ctors.push (names[(src.aux ctor).toNat]!, exprs[(src.aux (ctor+1)).toNat]!)
-  return ⟨names[(src.aux pos).toNat]!, exprs[(src.aux (pos+1)).toNat]!, ctors⟩
+  return ⟨names[(src.aux pos).toNat]!, exprs[(src.aux (pos+1)).toNat]!, ctors, src.aux (pos+4)⟩
 
 private def Source.decl (src : Source) (builder : KexpBuilder) (names exprs : Ids)
     (pos : UInt64) : KexpBuilder := Id.run do

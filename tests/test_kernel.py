@@ -55,7 +55,8 @@ ENVELOPE = struct.Struct("<4sIII")
 AX, DEFN, THM, OPAQUE, QUOT, INDUCT = range(6)
 BVAR, SORT, CONST, APP, LAM, FORALL = range(6)
 FVAR, MVAR = 12, 13
-SUCC, PARAM = 1, 4
+SUCC, MAX, PARAM = 1, 2, 4
+IS_IMPREDICATIVE, IS_K, HAS_PROJECTIONS, HAS_ETA, HAS_LARGE_ELIM = 8, 16, 32, 64, 128
 SAFE_REGULAR = (1 << 8) | 2
 
 
@@ -165,9 +166,9 @@ class KexpBuilder:
         self.decls += DECL.pack(kind, self.name(name), self.words(params), len(params),
                                 ty, value, meta, height)
 
-    def induct(self, name, ty, ctors, nparams=0, params=()):
+    def induct(self, name, ty, ctors, nparams=0, params=(), flags=HAS_LARGE_ELIM):
         start = self.words(x for ctor, typ in ctors for x in (self.name(ctor), typ))
-        types = self.words((self.name(name), ty, start, len(ctors)))
+        types = self.words((self.name(name), ty, start, len(ctors), flags))
         self.decl(INDUCT, name, nparams, types, params, height=1)
 
 
@@ -183,7 +184,8 @@ def equality(b, extra_ctor=False):
     ctors = [("Eq.refl", ctor)]
     if extra_ctor:
         ctors.append(("Eq.other", ctor))
-    b.induct("Eq", eq, ctors, nparams=2, params=(u,))
+    flags = 0 if extra_ctor else (IS_K | HAS_LARGE_ELIM)
+    b.induct("Eq", eq, ctors, nparams=2, params=(u,), flags=flags)
 
 
 def propext(spoof=None):
@@ -198,7 +200,8 @@ def propext(spoof=None):
     mpr = b.pi("_", y, z if spoof == "Iff" else w)
     intro = b.pi("mp", mp, b.pi("mpr", mpr, b.app(iff, w, z)))
     intro = b.pi("a", prop, b.pi("b", prop, intro, True), True)
-    b.induct("Iff", ty, [("Iff.intro", intro)], nparams=2)
+    b.induct("Iff", ty, [("Iff.intro", intro)], nparams=2,
+             flags=HAS_PROJECTIONS | HAS_ETA | HAS_LARGE_ELIM)
     result = b.app(b.const("Eq", b.level(SUCC, 0)), prop, z, y)
     proof = b.pi("_", b.app(iff, y, x), result)
     b.decl(AX, "propext", b.pi("a", prop, b.pi("b", prop, proof, True), True))
@@ -211,16 +214,17 @@ def quotient(with_eq=True, sound=False):
         equality(b)
     u = b.name("u")
     level = b.level(PARAM, u)
-    sort, prop = b.expr(SORT, level), b.expr(SORT, 0)
+    max1u = b.level(MAX, b.level(SUCC, 0), level)
+    sort, sort_max, prop = b.expr(SORT, level), b.expr(SORT, max1u), b.expr(SORT, 0)
     x, y, z, w, v = (b.expr(BVAR, i) for i in range(5))
     relation = b.pi("a", x, b.pi("a", y, prop))
-    ty = b.pi("α", sort, b.pi("r", relation, sort), implicit=True)
+    ty = b.pi("α", sort, b.pi("r", relation, sort_max), implicit=True)
     b.decl(QUOT, "Quot", ty, params=(u,))
     if sound:
         # Under α r a b h, the two sides are Quot.mk α r a and Quot.mk α r b.
         q = b.app(b.const("Quot", level), v, w)
         mk = b.app(b.const("Quot.mk", level), v, w)
-        eq = b.app(b.const("Eq", level), q, b.app(mk, z), b.app(mk, y))
+        eq = b.app(b.const("Eq", max1u), q, b.app(mk, z), b.app(mk, y))
         proof = b.pi("h", b.app(z, y, x), eq)
         args = b.pi("a", y, b.pi("b", z, proof, True), True)
         ty = b.pi("α", sort, b.pi("r", relation, args, True), True)
@@ -236,7 +240,8 @@ def choice():
     x, y = b.expr(BVAR, 0), b.expr(BVAR, 1)
     ne = b.const("Nonempty", level)
     intro = b.pi("α", sort, b.pi("a", x, b.app(ne, y)), True)
-    b.induct("Nonempty", b.pi("α", sort, prop), [("Nonempty.intro", intro)], 1, (u,))
+    b.induct("Nonempty", b.pi("α", sort, prop), [("Nonempty.intro", intro)], 1, (u,),
+             flags=IS_IMPREDICATIVE)
     ty = b.pi("α", sort, b.pi("_", b.app(ne, x), y), True)
     b.decl(AX, "Classical.choice", ty, params=(u,))
     return b
@@ -294,6 +299,24 @@ def fixtures():
     negative["ill_typed_defeq"] = b.encode()
 
     b = KexpBuilder()
+    prop = b.expr(SORT, 0)
+    b.decl(THM, "non_prop", prop, b.pi("P", prop, b.expr(BVAR, 0)))
+    negative["non_prop_thm"] = b.encode()
+
+    b = KexpBuilder()
+    ty0 = b.expr(SORT, b.level(SUCC, 0))
+    x, y = b.expr(BVAR, 0), b.expr(BVAR, 1)
+    fam = b.const("Fam")
+    b.induct("Fam", b.pi("A", ty0, b.pi("a", x, ty0)),
+             [("Fam.mk", b.pi("A", ty0, b.pi("a", x, b.app(fam, y, x))))], nparams=1)
+    t = b.const("T")
+    b.induct("T", ty0, [
+        ("T.leaf", t),
+        ("T.node", b.pi("t", t, b.pi("f", b.app(fam, t, x), t))),
+    ])
+    negative["nested_index_type_param"] = b.encode()
+
+    b = KexpBuilder()
     bad = b.const("Bad")
     domain = b.pi("x", bad, b.expr(SORT, 0))
     b.induct("Bad", b.expr(SORT, b.level(SUCC, 0)), [("Bad.mk", b.pi("f", domain, bad))])
@@ -340,13 +363,9 @@ def fixtures():
         else:
             positive["nat_induct"] = b.encode()
 
-    magic_spoofs = {"spoof_Nat", "spoof_ByteArray.getAsNat", "spoof_ByteArray.getAsNat!"}
     for label, data in list(negative.items()):
         if label.startswith("spoof_"):
-            if label in magic_spoofs:
-                negative["allow_" + label] = with_policy(data, ALLOW_ALL)
-            else:
-                positive["allow_" + label] = with_policy(data, ALLOW_ALL)
+            positive["allow_" + label] = with_policy(data, ALLOW_ALL)
             for policy in (STRICT_PROP, CONSTRUCTIVE, NO_AXIOMS):
                 negative[f"{label}_policy{policy}"] = with_policy(data, policy)
     return positive, negative, control
@@ -371,12 +390,16 @@ def signatures(t, prelude=False):
 
     def level(i):
         tag, a, b, reserved = LEVEL.unpack_from(t.levels, i * LEVEL.size)
-        require(b == reserved == 0, "bad level operands")
+        require(reserved == 0, "bad level reserved")
         if not i:
+            require(b == 0, "bad level operands")
             return "0"
         if tag == SUCC and a < i:
+            require(b == 0, "bad level operands")
             return "s" + level(a)
-        require(tag == PARAM, "unexpected level")
+        if tag == MAX and a < i and b < i:
+            return f"m({level(a)},{level(b)})"
+        require(tag == PARAM and b == 0, "unexpected level")
         return f"u{params.index(a)}" if a in params else "?" + name(a)
 
     def expr(i, limit=None):
@@ -411,7 +434,7 @@ def signatures(t, prelude=False):
         decl = (k, name(n), count)
         if k == INDUCT:
             require(height == 1 and not meta, "expected one safe inductive")
-            primary, typ, start, num = words(value, 4)
+            primary, typ, start, num, _flags = words(value, 5)
             require(primary == n, "bad primary type")
             ctors = tuple((name(c), expr(e)) for c, e in
                           (words(start + 2*j, 2) for j in range(num)))
@@ -435,7 +458,7 @@ def check_fixtures(positive, negative, control):
         "quot_valid": [
             (INDUCT, "Eq", 1, 2, "(pi* Su0 (pi #0 (pi #1 S0)))",
              (("Eq.refl", "(pi* Su0 (pi #0 (((Eq.u0 #1) #0) #0)))"),)),
-            (QUOT, "Quot", 1, "(pi* Su0 (pi (pi #0 (pi #1 S0)) Su0))")],
+            (QUOT, "Quot", 1, "(pi* Su0 (pi (pi #0 (pi #1 S0)) Sm(s0,u0)))")],
         "forward_ref_cycle": [(DEFN, "B", 0, "S0", "A"), (DEFN, "A", 0, "S0", "(pi S0 #0)")],
         "self_cycle": [(DEFN, "loop", 0, "S0", "loop")],
         "bad_level_param": [(DEFN, "bad", 0, "Ss?u", "S?u")],
@@ -443,6 +466,13 @@ def check_fixtures(positive, negative, control):
         "has_fvar": [(DEFN, "bad", 0, "S0", "free x")],
         "loose_bvar": [(DEFN, "bad", 0, "S0", "#0")],
         "ill_typed_defeq": [(THM, "bad", 0, "(pi S0 #0)", "(lam S0 #0)")],
+        "non_prop_thm": [(THM, "non_prop", 0, "S0", "(pi S0 #0)")],
+        "nested_index_type_param": [
+            (INDUCT, "Fam", 0, 1, "(pi Ss0 (pi #0 Ss0))",
+             (("Fam.mk", "(pi Ss0 (pi #0 ((Fam #1) #0)))"),)),
+            (INDUCT, "T", 0, 0, "Ss0",
+             (("T.leaf", "T"), ("T.node", "(pi T (pi ((Fam T) #0) T))"))),
+        ],
         "non_positive_inductive": [(INDUCT, "Bad", 0, 0, "Ss0",
                                     (("Bad.mk", "(pi (pi Bad S0) Bad)"),))],
         "unauthorized_axiom_propext": [(AX, "myAx", 0, "S0")],
@@ -458,7 +488,7 @@ def check_fixtures(positive, negative, control):
     expected["strict_propext"] = [eq, iff, ext]
     expected["constructive_quot_sound"] = expected["quot_valid"] + [
         (AX, "Quot.sound", 1, "(pi* Su0 (pi* (pi #0 (pi #1 S0)) (pi* #1 (pi* #2 (pi ((#2 #1) #0) "
-         "(((Eq.u0 ((Quot.u0 #4) #3)) (((Quot.mk.u0 #4) #3) #2)) (((Quot.mk.u0 #4) #3) #1)))))))")]
+         "(((Eq.m(s0,u0) ((Quot.u0 #4) #3)) (((Quot.mk.u0 #4) #3) #2)) (((Quot.mk.u0 #4) #3) #1)))))))")]
     expected["id_prop_none"] = expected["id_prop"]
     expected["unauthorized_propext_none"] = expected["strict_propext"]
     expected["unauthorized_choice_constructive"] = expected["std_choice"]
@@ -484,13 +514,11 @@ def check_fixtures(positive, negative, control):
         spoofs[name] = [(AX, name, 0, "S0")]
     for name in ("ByteArray.getAsNat", "ByteArray.getAsNat!"):
         spoofs[name] = [(DEFN, name, 0, "S0", "(pi S0 #0)")]
-    magic_names = {"Nat", "ByteArray.getAsNat", "ByteArray.getAsNat!"}
     for name, signature in spoofs.items():
         key = "spoof_" + name
         expected[key] = expected["allow_" + key] = signature
         policies["allow_" + key] = ALLOW_ALL
-        target_bucket = negative if name in magic_names else positive
-        require(target_bucket["allow_" + key] == with_policy(negative[key], ALLOW_ALL), key)
+        require(positive["allow_" + key] == with_policy(negative[key], ALLOW_ALL), key)
         for policy in (STRICT_PROP, CONSTRUCTIVE, NO_AXIOMS):
             label = f"{key}_policy{policy}"
             expected[label], policies[label] = signature, policy
@@ -499,7 +527,7 @@ def check_fixtures(positive, negative, control):
               "bad_policy": "bad flags"}
     require(set(positive) == {"id_prop", "id_prop_none", "nat_induct", "quot_valid",
                               "strict_propext", "constructive_quot_sound", "std_choice"} |
-            {"allow_spoof_" + name for name in spoofs if name not in magic_names} and
+            {"allow_spoof_" + name for name in spoofs} and
             set(negative) == (expected.keys() | errors.keys()) - positive.keys(), "incomplete fixture suite")
     for label, data in {**positive, **negative}.items():
         try:

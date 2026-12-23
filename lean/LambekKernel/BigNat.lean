@@ -163,6 +163,60 @@ def natHash (a : NatArena) (x : BigNatVal) : NatArena × UInt64 :=
   if x < bigBit then (a, x * 0x9e3779b97f4a7c15)
   else hashLoop a.limbs x (size x) 0xcbf29ce484222325
 
+def low64 (a : NatArena) (x : BigNatVal) : NatArena × UInt64 :=
+  let v := a.limbs
+  let r := if x < bigBit then x else digit v x 0 ||| (digit v x 1 <<< 32)
+  (⟨v⟩, r)
+
+def eqU64LeRoBytes (u : UInt64) (src : RoBytes) (off len : UInt64) : Bool :=
+  if off > src.len || len > src.len - off then false else
+  let n := trimBytes src off len
+  n ≤ 8 && readTail src off n 0 == u
+
+def eqRoBytesLoop (src : RoBytes) (i j n : UInt64) : Bool :=
+  if _h : n = 0 then true
+  else src.getByte i == src.getByte j && eqRoBytesLoop src (i + 1) (j + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def eqRoBytes (src : RoBytes) (off1 len1 off2 len2 : UInt64) : Bool :=
+  if off1 > src.len || len1 > src.len - off1 || off2 > src.len || len2 > src.len - off2 then false
+  else
+    let n1 := trimBytes src off1 len1
+    let n2 := trimBytes src off2 len2
+    n1 == n2 && (off1 == off2 || eqRoBytesLoop src off1 off2 n1)
+
+def eqWordsLoop (v : LinU32Vec) (x : BigNatVal) (src : RoBytes) (off i n : UInt64) :
+    LinU32Vec × Bool :=
+  if _h : n = 0 then (v, true)
+  else if digit v x i != (src.readU32LE off).toUInt64 then (v, false)
+  else eqWordsLoop v x src (off + 4) (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def eqLeRoBytes (a : NatArena) (x : BigNatVal) (src : RoBytes) (off len : UInt64) :
+    NatArena × Bool :=
+  if off > src.len || len > src.len - off then (a, false)
+  else
+    let n := trimBytes src off len
+    if x < bigBit then (a, n ≤ 8 && readTail src off n 0 == x)
+    else
+      let v := a.limbs
+      let sx := size x
+      let blen := (bitLength v x + 7) / 8
+      if n != blen then (⟨v⟩, false)
+      else
+        let topIdx := sx - 1
+        let tailLen := n - topIdx * 4
+        if digit v x topIdx != readTail src (off + topIdx * 4) tailLen 0 then (⟨v⟩, false)
+        else
+          let (v, ok) := eqWordsLoop v x src off 0 topIdx
+          (⟨v⟩, ok)
+
+def eqU64 (a : NatArena) (x : BigNatVal) (u : UInt64) : NatArena × Bool :=
+  let (a, o) := toU64? a x
+  (a, match o with | some v => v == u | none => false)
+
 inductive Op where
   | add | sub | land | lor | xor
 
@@ -307,11 +361,33 @@ def natPow (a : NatArena) (x k : BigNatVal) : Result :=
   if k > 0xffffffff then a.limbs.freeThen none
   else if k == 0 then some (a, 1)
   else if x ≤ 1 then some (a, x)
+  else if x < bigBit && (x &&& (x - 1)) == 0 then
+    let tz := 63 - BitOps.clz64 x
+    if k > (maxNatBytes * 8) / tz then a.limbs.freeThen none
+    else natShiftLeft a 1 (tz * k)
   else
     let v := a.limbs
     let bits := bitLength v x
     if bits > maxNatBytes * 8 / k || storageBytes x > maxNatBytes / k then v.freeThen none
     else powLoop ⟨v⟩ x k 1 32
+
+/-! Single-limb division fast path for 32-bit divisors (`y < 2^32`). -/
+
+def mod1Loop (v : LinU32Vec) (x y rem n : UInt64) : LinU32Vec × UInt64 :=
+  if _h : n = 0 then (v, rem)
+  else
+    let cur := (rem <<< 32) ||| digit v x (n - 1)
+    mod1Loop v x y (cur % y) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def div1Loop (v : LinU32Vec) (q x y rem n : UInt64) : LinU32Vec :=
+  if _h : n = 0 then v
+  else
+    let cur := (rem <<< 32) ||| digit v x (n - 1)
+    div1Loop (v.set (q + n - 1) (cur / y).toUInt32) q x y (cur % y) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
 
 /-! Binary long division. The remainder starts as a writable copy of x.
 Before bit k it is strictly below y << (k+1), so only size y + 1 limbs
@@ -359,6 +435,17 @@ def divMod (a : NatArena) (x y : BigNatVal) (quot : Bool) : Result :=
     if le then
       let (a, eq) := natEq a x y
       if eq then some (a, if quot then 1 else 0) else some (a, if quot then 0 else x)
+    else if y < 0x100000000 then
+      let v := a.limbs
+      let sx := size x
+      if !quot then
+        let (v, rem) := mod1Loop v x y 0 sx
+        some (⟨v⟩, rem)
+      else
+        let q := v.len
+        match reserve v sx with
+        | none => none
+        | some w => finish (div1Loop (zeros w sx) q x y 0 sx) q sx
     else
       let v := a.limbs
       let n := bitLength v x - bitLength v y + 1

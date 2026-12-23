@@ -18,13 +18,13 @@ from test_kernel import (ALLOW_ALL, AX, BVAR, DEFN, LAM, PARAM, SORT, STRICT_PRO
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin"
-HEADER = b"olean\x02\x014.36.0\0"
+HEADER = b"olean\x05\x004.38.0-rc2\0"
 U64 = struct.Struct("<Q")
 
 LLVM = BIN / "lambek-kernel-olean-llvm"
 NATIVE = BIN / "lambek-kernel-olean-native"
 THREADS = ("--threads", "8")
-SOLO_HASH = "80bdf066d4568a9292718edba10123a3ed3521b0ec921a45f5ea14334877da8f"
+SOLO_HASH = "21c3f0c667bb8b6c864ac0d2cb85df0b9b0137a0d8072bdc0667a7ae79e07261"
 MODULES = ("Init.Prelude", "LambekProof.Tests", "Init", "Std", "LambekCheck")
 
 
@@ -147,7 +147,7 @@ def map_smoke(work):
 def raw_axiom(name, imports=()):
     """Standalone region with one safe axiom of type Prop."""
     base = 0x40000000
-    data = bytearray(HEADER.ljust(80, b"\0") + struct.pack("<QQ", base, 0))
+    data = bytearray(HEADER.ljust(80, b"\0") + struct.pack("<QQQ", base, 0, 0))
 
     def obj(tag, fields=(), tail=b"", special=False):
         ptr = base + len(data)
@@ -175,8 +175,8 @@ def raw_axiom(name, imports=()):
     ax = obj(0, (obj(0, (cv,), bytes(8)),))
     empty = array()
     deps = array(*(obj(0, (symbol(i),), bytes(8)) for i in imports)) if imports else empty
-    md = obj(0, (deps, array(label), array(ax), empty, empty), bytes(8))
-    struct.pack_into("<Q", data, 88, md)
+    md = obj(0, (deps, array(label), array(ax), empty, empty, empty, empty), bytes(8))
+    struct.pack_into("<QQ", data, 88, len(data) - 104, md)
     return bytes(data)
 
 
@@ -193,7 +193,7 @@ def write_damaged_prelude(dst_dir):
     def locate(ptr, size):
         for base, data in regions:
             off = ptr - base
-            if off % 8 == 0 and 96 <= off <= len(data) - size:
+            if off % 8 == 0 and 104 <= off <= len(data) - size:
                 return data, off
         raise ValueError(f"invalid region pointer {ptr:#x}")
 
@@ -204,7 +204,7 @@ def write_damaged_prelude(dst_dir):
         return word(data, off + 8 + i * 8)
 
     last = next(d for d in reversed(parts) if d)
-    cs = field(word(last, 88), 2, 0, 5)
+    cs = field(word(last, 96), 2, 0, 7)
     adata, aoff = locate(cs, 24)
     n = word(adata, aoff + 8)
     for idx in range(n):
@@ -243,7 +243,7 @@ def kexp_fixtures():
         check(exe, "bad KEXP digest", corrupt, 1)
         check(exe, "bad mode0 digest", framed0 + corrupt, 1)
         check(exe, "bad mode1 digest", struct.pack("<4sIII", b"LKRN", 1, 0, 2) + corrupt, 1)
-        check(exe, "retired mode2", framed2 + sealed, 2)
+        check(exe, "retired mode2", framed2 + sealed, 3)
         for iters in (0, 1, 2):
             header = struct.pack("<4sIII", b"LKRN", 1, 0, iters)
             out = check(exe, f"mode 1 x{iters}", header + sealed, 0)
@@ -297,16 +297,16 @@ def standalone(work):
     (first / "BadUtf8.olean").write_bytes(raw_axiom(b"\xff"))
     (first / "Truncated.olean").write_bytes(raw[:-8])
     (first / "BadMagic.olean").write_bytes(b"X" + raw[1:])
-    (first / "OobRoot.olean").write_bytes(raw[:88] + bytes([255]) * 8 + raw[96:])
+    (first / "OobRoot.olean").write_bytes(raw[:96] + bytes([255]) * 8 + raw[104:])
     (first / "WrongVer.olean").write_bytes(raw[:5] + b"\x03" + raw[6:])
     write_damaged_prelude(first)
 
     env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, (first, second))))
     cases = [
-        (2, "Missing"), (2, "--bad-flag", "Example"), (2, "--threads", "3", "Example"),
-        (2, "--policy", "bad", "Example"), (2, "Example", "Choice"), (2, "Cycle"),
-        (2, "Empty"), (2, "A..B"), (2, "../Example"), (2, "--olean-path"),
-        (2, "Truncated"), (2, "BadMagic"), (2, "WrongVer"), (2, "OobRoot"),
+        (3, "Missing"), (3, "--bad-flag", "Example"), (3, "--threads", "3", "Example"),
+        (3, "--policy", "bad", "Example"), (3, "Example", "Choice"), (3, "Cycle"),
+        (3, "Empty"), (3, "A..B"), (3, "../Example"), (3, "--olean-path"),
+        (3, "Truncated"), (3, "BadMagic"), (3, "WrongVer"), (3, "OobRoot"),
         (1, "Tampered"), (1, "BadUtf8", "--policy", "allow-all"),
         (1, "--policy", "none", "Example"),
         (1, "Choice", "--policy", "propext"), (1, "--policy", "constructive", "Choice"),
@@ -387,12 +387,12 @@ def hardened_cli(work):
         cli(exe, 1, *args)
         cert.write_bytes(cert_fixture())
         cli(exe, 0, *args)
-        cli(exe, 2, *args, "--spec-root")
-        cli(exe, 2, *args, "--spec-root", "")
-        cli(exe, 2, *args, "--spec-root", "--print-spec-hash")
-        cli(exe, 2, *args, "--spec-root", "Test.mono", "--spec-root", "Test.mono")
-        cli(exe, 2, *args, "--cert-expect", target)
-        cli(exe, 2, *args, "--olean-path", work)
+        cli(exe, 3, *args, "--spec-root")
+        cli(exe, 3, *args, "--spec-root", "")
+        cli(exe, 3, *args, "--spec-root", "--print-spec-hash")
+        cli(exe, 3, *args, "--spec-root", "Test.mono", "--spec-root", "Test.mono")
+        cli(exe, 3, *args, "--cert-expect", target)
+        cli(exe, 3, *args, "--olean-path", work)
         for decl in ("Test.defn", "Test.missing", "Test.poly"):
             cli(exe, 1, *args, "--cert-decl", decl)
         checked = (*args, "--cert-decl", "Test.mono")
@@ -401,8 +401,8 @@ def hardened_cli(work):
             target.write_bytes(expectation(kind))
             cli(exe, int(kind != "match"), *checked, "--cert-expect", target)
         source = ("--olean-path", work / "first", "--policy", "propext", "Example")
-        cli(exe, 2, *source, "--dump-kexp", "--bench")
-        cli(exe, 2, *args, "--dump-kexp")
+        cli(exe, 3, *source, "--dump-kexp", "--bench")
+        cli(exe, 3, *args, "--dump-kexp")
         data = cli(exe, 0, *source, "--dump-kexp", output=True)
         if KexpBuilder.parse(data).policy != STRICT_PROP:
             raise AssertionError("incorrect dump policy")
@@ -437,8 +437,8 @@ def audit_proof(work):
     cert = ("--cert-decl", "LambekProof.Tests.Closed.bundle")
     digest = SOLO_HASH.encode()
     for exe in LLVM, NATIVE:
-        cli(exe, 2, *module, "--spec-hash", "0" * 63 + "g")
-        cli(exe, 2, *module, "--spec-hash", "0" * 63)
+        cli(exe, 3, *module, "--spec-hash", "0" * 63 + "g")
+        cli(exe, 3, *module, "--spec-hash", "0" * 63)
         out = cli(exe, 0, *module, *cert, "--print-spec-hash", output=True)
         if out != digest + b"\n":
             raise AssertionError(f"{exe.name} invalid or inconsistent spec hash {out!r}")
@@ -500,8 +500,13 @@ def benchmark(module):
               f" {nanos/1e9:.3f}s kernel", flush=True)
     if counts[0] != counts[1]:
         raise AssertionError(f"{module} decl count mismatch: {counts}")
-    elapsed, rss, _ = measured([toolchain() / "bin/leanchecker", "--fresh", module], env)
-    print(f"PASS leanchecker --fresh {elapsed:.3f}s wall, {rss:.1f} MiB peak", flush=True)
+    lc = toolchain() / "bin/leanchecker"
+    probe = subprocess.run([lc, "--help"], capture_output=True, text=True)
+    if "--fresh" in (probe.stdout + probe.stderr):
+        elapsed, rss, _ = measured([lc, "--fresh", module], env)
+        print(f"PASS leanchecker --fresh {elapsed:.3f}s wall, {rss:.1f} MiB peak", flush=True)
+    else:
+        print(f"SKIP leanchecker --fresh (Lean 4.38 leanchecker only accepts --from-export)", flush=True)
 
 
 if __name__ == "__main__":

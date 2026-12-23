@@ -18,7 +18,6 @@ theorem freeChecked {u z m}
     ∃ t rest, c.flush m = some (t,.step (.freeCell (t.reg j)) rest) ∧
       t.available [t.reg j] = true ∧ checkExpr t.child u e rest = some z := by
   rw [checkExpr] at chk
-  case x_1 => intros; rename_i impossible; cases impossible
   obtain ⟨⟨t,b⟩,scan,chk⟩ := option_bind_some chk
   cases b <;> try contradiction
   obtain ⟨_,test,next⟩ := option_bind_some chk

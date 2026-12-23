@@ -89,6 +89,7 @@ theorem saved_end {off n align : Nat} {s : NativeFrame × List (NativeReg × Nat
 theorem frame_temp {f : MSSAFunc} {r : Needs} {fr : Frame}
     (bytes : 8 ≤ r.temp) (plan : NativeLower.frame .x86_64 f r = .ok fr) : TempBounds fr := by
   rw [NativeLower.frame] at plan
+  dsimp only at plan
   split at plan
   · contradiction
   simp only [pure_bind] at plan

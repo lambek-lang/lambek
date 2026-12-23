@@ -63,8 +63,8 @@ private def initDecls (builder : KexpBuilder) : KexpBuilder :=
   let (builder, reflType) := builder.addExpr (.forallE alpha BinderTag.implicit sort reflBody)
   let (builder, quotBody) := builder.addExpr (.forallE relName 0 relation sort)
   let (builder, quotType) := builder.addExpr (.forallE alpha BinderTag.implicit sort quotBody)
-  let builder := builder.addInduct ⟨nat, type, #[(zero, natRef), (succ, succType)]⟩
-  let builder := builder.addInduct ⟨eq, eqType, #[(refl, reflType)]⟩ (numParams := 2) (lparams := #[univ])
+  let builder := builder.addInduct ⟨nat, type, #[(zero, natRef), (succ, succType)], 0⟩
+  let builder := builder.addInduct ⟨eq, eqType, #[(refl, reflType)], 0⟩ (numParams := 2) (lparams := #[univ])
   builder.addQuot quotType #[univ]
 
 private def externalTarget : Bool := Id.run do
@@ -137,7 +137,7 @@ private def extras (builder : KexpBuilder) : KexpBuilder :=
   let builder := builder.addDefn defName natRef value (height := 12)
   let builder := builder.addOpaque opaqueName natRef large
   let builder := builder.addAxiom numeric natRef
-  builder.addInduct ⟨tree, type, #[(leaf, leafType)]⟩ #[⟨forest, type, #[(nil, forestRef), (cons, consType)]⟩]
+  builder.addInduct ⟨tree, type, #[(leaf, leafType)], 0⟩ #[⟨forest, type, #[(nil, forestRef), (cons, consType)], 0⟩]
     (lparams := #[univ])
 
 private def base := initDecls .init
@@ -194,7 +194,7 @@ private def sameKindConflicts : Bool :=
   let (builder, nat) := KexpBuilder.init.addLeanName `Nat
   let (builder, one) := builder.addLevel (.succ 0)
   let (builder, type) := builder.addExpr (.sort one)
-  let noCtors := (builder.addInduct ⟨nat, type, #[]⟩).finish policyStdAxioms
+  let noCtors := (builder.addInduct ⟨nat, type, #[], 0⟩).finish policyStdAxioms
   accepted initial && accepted changedBody && accepted changedHint && accepted noCtors &&
     (mergeKexp initial changedBody 0).toOption.isNone &&
     (mergeKexp initial changedHint 0).toOption.isNone &&

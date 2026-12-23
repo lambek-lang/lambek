@@ -18,7 +18,7 @@ theorem branchTested {d : Ctx} {v : Cursor} {cond : MachCond}
     ∃ t b ms rev, d.flush s.expr = some (t,.branch b ms) ∧
       t.permutation cond b = some rev ∧ (!rev || es.length == 2) = true ∧
       checkArms t v q 0 es (if rev then ms.reverse else ms) none = some z := by
-  rw [checkExpr,no] at chk
+  rw [checkExpr.eq_def,no] at chk
   dsimp only at chk
   split at chk
   · contradiction
@@ -80,7 +80,8 @@ theorem Current.batchBranch {low : Nat} {root : RawState} {lp : Labels}
     change RawMachine.narrow p c.ft {} r q = _ at eq
     rw [nar] at eq
     cases eq
-    rw [checkExpr,site] at chk
+    rw [checkExpr.eq_def,site] at chk
+    dsimp only at chk
     have lookup := pruned (i := 0) (j := k)
       (u := {u with used := u.used+1}) (q := q) (c := c) (m := s.expr) (z := z)
       (by rw [Nat.zero_add]; exact chk) get

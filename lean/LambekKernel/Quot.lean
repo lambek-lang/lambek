@@ -255,7 +255,7 @@ def fresh (env : Phase1Env) : Phase1Env × Bool :=
   let (cs, ok) := available cs quot mk lift qi (cs.len / 12)
   -- Level slices in constant expressions reserve bit 31 for the local arena.
   let room : Bool := v.numAuxU32.toUInt64 + aux.len + 4 <= LOCAL_BIT.toUInt64 &&
-    v.numLevels.toUInt64 + ls.len / 4 + 2 <= LOCAL_BIT.toUInt64
+    v.numLevels.toUInt64 + ls.len / 4 + 4 <= LOCAL_BIT.toUInt64
   (rejoin v h cs wk ns ls es aux ind bs, ok && room)
 
 open ExprHeader
@@ -328,6 +328,7 @@ def pi (env : Exprs) (name : UInt32) (dom body : ExprId)
 structure Context where
   names : Names
   sortU : ExprId
+  sortMax1U : ExprId
   sortV : ExprId
   prop : ExprId
   quot : ExprId
@@ -343,9 +344,13 @@ structure Context where
 @[noinline] def prepare (env : Exprs) (n : Names) (params u : UInt32) :
     Option (Exprs × Context) := do
   let v := u+1
+  let max1u := u+3
   let su := paramSummary uName
   let sv := paramSummary vName
+  let hOne := mixHash64 2243 2221 &&& 0xffffffff
+  let sMax1U := pack (mixHash64 2251 (mixHash64 hOne (su &&& 0xffffffff))).toUInt32 univParamBit 0 0
   let (env, sortU) ← sortE env u su
+  let (env, sortMax1U) ← sortE env max1u sMax1U
   let (env, sortV) ← sortE env v sv
   let (env, prop) ← sortE env 0 2221
   let qh := shortNameHash 1723 quotName
@@ -360,7 +365,7 @@ structure Context where
   -- In the context α, the relation domain is #0 → #1 → Prop.
   let (env, tail) ← pi env n.a x1 prop
   let (env, rel) ← pi env n.a x0 tail
-  return (env, ⟨n, sortU, sortV, prop, quot, mk, eq, rel, x0, x1, x2, x3, x4⟩)
+  return (env, ⟨n, sortU, sortMax1U, sortV, prop, quot, mk, eq, rel, x0, x1, x2, x3, x4⟩)
 
 def bindParams (env : Exprs) (c : Context) (body : ExprId) (bi : UInt32) : Built := do
   let (env, ty) ← pi env c.names.r c.rel body bi
@@ -418,17 +423,17 @@ structure QuotTypes where
 
 def buildTypes (env : Exprs) (n : Names) (params u : UInt32) : Option (Exprs × QuotTypes) := do
   let (env, c) ← prepare env n params u
-  let (env, quot) ← bindParams env c c.sortU BinderTag.explicit
+  let (env, quot) ← bindParams env c c.sortMax1U BinderTag.explicit
   let (env, mk) ← addMk env c
   let (env, lift) ← addLift env c
   let (env, ind) ← addInd env c
   return (env, ⟨quot, mk, lift, ind⟩)
 
 -- The two parameter lists share a prefix. Reserve their complete suffix
--- once, including the two singleton slices for constant nodes. The bounds
--- on both absolute indices were checked by fresh.
+-- once, including the two singleton slices for constant nodes and the
+-- levels 1 and max 1 u for Quot.{u} : ... → Sort (max 1 u).
 def addParams (ls aux : LinU32Vec) (n : Names) (u : UInt32) : Option (LinU32Vec × LinU32Vec) :=
-  match ls.reserve 8 with
+  match ls.reserve 16 with
   | none => aux.freeThen none
   | some ls =>
     match aux.reserve 4 with
@@ -436,6 +441,8 @@ def addParams (ls aux : LinU32Vec) (n : Names) (u : UInt32) : Option (LinU32Vec 
     | some aux =>
       let ls := (((ls.push LevelTag.param).push n.u).push 0).push 0
       let ls := (((ls.push LevelTag.param).push n.v).push 0).push 0
+      let ls := (((ls.push LevelTag.succ).push 0).push 0).push 0
+      let ls := (((ls.push LevelTag.max).push (u+2)).push u).push 0
       some (ls, (((aux.push n.u).push n.v).push u).push (u+1))
 
 -- Publish in primitive-kind order, reusing one addConst result slot.

@@ -1031,7 +1031,7 @@ theorem codeFindInto_eq_decodeSymbolSpec {a xs} {base bb count : UInt64} {bits :
       have hi := Nat.le_min.mp e.1
       rw [Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 hi.1),← low _ e.1] at e
       exact Nat.not_lt_of_ge (interval h hc).1 (miss.2 c ⟨hc,hi.2,e.2⟩)
-    rw [miss.1,decodeSymbolSpec,no];rfl
+    rw [miss.1,decodeSymbolSpec]; dsimp only; rw [no]; rfl
   · have le := Nat.le_min.mpr (And.intro (interval h hit.mem).2.1 hit.avail)
     have ok := decodeSymbolSpec_hit (bits := bits) (built_prefixFree h.built) hit.mem
       (Nat.le_min.mp (hn ▸ le : c.len ≤ min 15 bits.length)).2

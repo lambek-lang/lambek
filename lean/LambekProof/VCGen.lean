@@ -1333,6 +1333,7 @@ theorem slot_ok (ok : Pass (matchSlot ps σ x y)) : Val.raw e l x = Val.raw (σ.
   cases x <;> cases y <;> try exact False.elim ok.reject
   · rename_i a b
     rw [matchSlot] at ok
+    dsimp only at ok
     split at ok
     · rename_i eq
       rw [Val.raw,Val.raw,eq,Algebra.term_eq Sub.law b rel]

@@ -125,6 +125,7 @@ theorem locate {n top : Nat} {P : Loc → InstrState → Prop}
   rw [Physical.locate]
   by_cases same : n ≤ pageBytes - sp.toNat % pageBytes
   · rw [Nat.min_eq_left same,ite_eq_left (by simp),Physical.locateLines]
+    dsimp only
     split
     · exact first
     refine .bind (pick fun b => ?_)

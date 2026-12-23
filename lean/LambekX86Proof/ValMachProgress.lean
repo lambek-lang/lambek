@@ -28,7 +28,8 @@ theorem advanceStep {e : Expr} {i : Instr} (next : Advances e) : Advances (.step
 theorem advanceBranch {es : List Expr} {q : NarrowCond}
     (arms : AdvancesArms es) : Advances (.branch q es) := by
   intro c u m z ok
-  rw [checkExpr] at ok
+  rw [checkExpr.eq_def] at ok
+  dsimp only at ok
   split at ok
   · exact arms (u := {u with used := u.used+1}) ok
   split at ok
@@ -72,6 +73,7 @@ theorem advances (e : Expr) : Advances e := by
   | loop _ _ _ _ _ _ _ body =>
     intro c u m z ok
     rw [checkExpr] at ok
+    dsimp only at ok
     split at ok
     · obtain ⟨⟨_,me⟩,_,ok⟩ := option_bind_some ok
       cases me <;> try contradiction

@@ -1,4 +1,5 @@
 import LambekKernel.EnvCheck
+import LambekKernel.NdjsonParse
 import LambekStd.Io
 
 namespace LambekKernel.Cli
@@ -10,6 +11,7 @@ def threadsArg : ByteArray := "--threads".toUTF8
 def benchArg : ByteArray := "--bench".toUTF8
 def pathArg : ByteArray := "--olean-path".toUTF8
 def kexpArg : ByteArray := "--kexp".toUTF8
+def ndjsonArg : ByteArray := "--ndjson".toUTF8
 def dumpArg : ByteArray := "--dump-kexp".toUTF8
 def certArg : ByteArray := "--cert-decl".toUTF8
 def expectArg : ByteArray := "--cert-expect".toUTF8
@@ -67,7 +69,9 @@ structure Options where
   threads : UInt32
   bench : Bool
   explicitPath : Bool
+  explicitPolicy : Bool := false
   kexp : Bool := false
+  ndjson : Bool := false
   dump : Bool := false
   -- Keep argv indices so no borrowed command-line buffer escapes the parser.
   cert : UInt64 := 0
@@ -77,7 +81,8 @@ structure Options where
   printSpec : Bool := false
 
 def Options.valid (o : Options) : Bool :=
-  !(o.kexp && o.explicitPath) && !(o.expect != 0 && o.cert == 0) &&
+  !(o.kexp && o.ndjson) && !((o.kexp || o.ndjson) && o.explicitPath) &&
+  !(o.expect != 0 && o.cert == 0) &&
   !(o.dump && (o.bench || o.kexp || o.cert != 0 || o.spec.isSome || o.printSpec))
 
 def argument (i : UInt64) : BaseIO (Option LinBuf) := do
@@ -94,7 +99,7 @@ def elanHomeKey : ByteArray := "ELAN_HOME".toUTF8
 def toolchainKey : ByteArray := "ELAN_TOOLCHAIN".toUTF8
 def elanDir : ByteArray := "/.elan".toUTF8
 def toolchainsDir : ByteArray := "/toolchains/".toUTF8
-def pinnedToolchain : ByteArray := "leanprover--lean4---v4.36.0".toUTF8
+def pinnedToolchain : ByteArray := "leanprover--lean4---v4.38.0-rc2".toUTF8
 def leanLib : ByteArray := "/lib/lean".toUTF8
 
 def appendBytes (b : LinBuf) (v : RoBytes) : LinBuf := b.copyFromRo v 0 v.len
@@ -159,12 +164,13 @@ def optionKind (a : RoBytes) : UInt32 :=
   if eqBytes a (RoBytes.ofByteArray hashArg) then 9 else
   if eqBytes a (RoBytes.ofByteArray printArg) then 10 else
   if eqBytes a (RoBytes.ofByteArray rootArg) then 11 else
+  if eqBytes a (RoBytes.ofByteArray ndjsonArg) then 12 else
   NONE_ID
 
 def parseValue (o : Options) (kind : UInt32) (idx : UInt64) (v : RoBytes) : Option Options :=
   if kind == 1 then
     let p := policy v
-    if p == NONE_ID then none else some {o with policy := p}
+    if p == NONE_ID then none else some {o with policy := p, explicitPolicy := true}
   else if kind == 2 then
     let t := threads v
     if t == NONE_ID then none else some {o with threads := t}
@@ -186,7 +192,7 @@ def parseArgs (i n : UInt64) (o : Options) (dirs target : LinBuf) :
     BaseIO (Option (Options × LinBuf × LinBuf)) := do
   if n = 0 then
     if target.len == 0 || !o.valid then return dirs.freeThen (target.freeThen none)
-    if o.kexp || o.explicitPath then return some (o,dirs,target)
+    if o.kexp || o.ndjson || o.explicitPath then return some (o,dirs,target)
     let some dirs ← defaultPath dirs | return target.freeThen none
     return some (o,dirs,target)
   let some a ← argument i | return dirs.freeThen (target.freeThen none)
@@ -206,6 +212,10 @@ def parseArgs (i n : UInt64) (o : Options) (dirs target : LinBuf) :
   if kind == 5 then
     if target.len != 0 then return v.freeThen (dirs.freeThen (target.freeThen none))
     return ← parseArgs (i+2) ((n-1)-1) {o with kexp := true} dirs (target.freeThen v)
+  if kind == 12 then
+    if target.len != 0 then return v.freeThen (dirs.freeThen (target.freeThen none))
+    let pol := if o.explicitPolicy then o.policy else policyAllowAll
+    return ← parseArgs (i+2) ((n-1)-1) {o with ndjson := true, policy := pol} dirs (target.freeThen v)
   let some o := parseValue o kind (i+1) v.toRoBytes | return dirs.freeThen (target.freeThen none)
   parseArgs (i+2) ((n-1)-1) o dirs target
 termination_by n.toNat
@@ -324,13 +334,13 @@ decreasing_by exact pred64_lt (by assumption)
 def imports (r : RoBytes) (g : Graph) : Option Graph :=
   let empty := r.slice 0 0
   let src := mapped r empty empty NONE_ID
-  if r.len < 96 then g.freeThen none else
+  if r.len < 104 then g.freeThen none else
   match mappedModule src with
   | none => g.freeThen none
   | some m =>
-    let root := relocate m (r.readU64LE 88)
+    let root := relocate m (r.readU64LE 96)
     let a := field src m root 0
-    if !shape src m root 0 5 56 || !arrayOK src m a then g.freeThen none else
+    if !shape src m root 0 7 72 || !arrayOK src m a then g.freeThen none else
     importsLoop r m g a (r.readU64LE (a+8))
 
 def copyName (src dst : LinBuf) (i n : UInt64) : LinBuf × LinBuf :=
@@ -538,7 +548,7 @@ def translateFiles (files : RoBytes) (order : LinU32Vec) (o : Options) (root : R
 
 def writeOutput (b : LinBuf) : BaseIO UInt64 := do
   let (b,ok) ← Io.writeAllStdout b
-  return b.freeThen (if ok then 0 else 2)
+  return b.freeThen (if ok then 0 else 3)
 
 def hexWord (b : LinBuf) (w : UInt32) (n : UInt64) : LinBuf :=
   if n = 0 then b else
@@ -548,7 +558,7 @@ termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 def printHash (h : Sha256.Digest) : BaseIO UInt64 := do
-  let some b := LinBuf.allocTag 733 65 | return 2
+  let some b := LinBuf.allocTag 733 65 | return 3
   let b := hexWord (hexWord b h.h0 8) h.h1 8
   let b := hexWord (hexWord b h.h2 8) h.h3 8
   let b := hexWord (hexWord b h.h4 8) h.h5 8
@@ -560,11 +570,11 @@ def printHash (h : Sha256.Digest) : BaseIO UInt64 := do
 def dumpKexp (ro : RoBytes) : BaseIO UInt64 := do
   if ro.len < 64 then return 1
   let hash := KexpParse.digest ro fnvOffsetBasis 64 (ro.len-64)
-  let some b := LinBuf.allocTag 734 ro.len | return 2
+  let some b := LinBuf.allocTag 734 ro.len | return 3
   let b := (b.copyFromRo ro 0 40).writeU64LE hash
   writeOutput (b.copyFromRo ro 48 (ro.len-48))
 
-def ioError : EnvCheck.Verdict := ⟨2,0,none⟩
+def ioError : EnvCheck.Verdict := ⟨3,0,none⟩
 
 @[noinline] def verifyFile (o : Options) (path : RoBytes) (checks : EnvCheck.Checks) :
     BaseIO EnvCheck.Verdict := do
@@ -576,9 +586,38 @@ def ioError : EnvCheck.Verdict := ⟨2,0,none⟩
   let rc ← m.close
   return if rc == 0 then result else ioError
 
+@[noinline] def parseNdjsonBuf (b : LinBuf) (policy : UInt32) : NdjsonParse.ParseRes :=
+  NdjsonParse.parseNdjson b.toRoBytes policy
+
+@[noinline] def verifyNdjson (o : Options) (path : RoBytes) (checks : EnvCheck.Checks) :
+    BaseIO EnvCheck.Verdict := do
+  let parsed ←
+    if path.len == 1 && path.getByte 0 == 45 then
+      match ← Io.readAllStdin 4294967312 with
+      | none => pure (NdjsonParse.ParseRes.err 3)
+      | some b => pure (parseNdjsonBuf b o.policy)
+    else
+      match ← Io.mmapRo path with
+      | none => pure (NdjsonParse.ParseRes.err 3)
+      | some m =>
+        let res := NdjsonParse.parseNdjson m.asRoBytes o.policy
+        let rc ← m.close
+        if rc == 0 then pure res
+        else match res with
+          | .ok buf => pure (buf.freeThen (NdjsonParse.ParseRes.err 3))
+          | .err _ => pure (NdjsonParse.ParseRes.err 3)
+  match parsed with
+  | .err code => return ⟨code, 0, none⟩
+  | .ok buf =>
+    if o.dump then
+      let rc ← dumpKexp buf.toRoBytes
+      return ⟨rc, 0, none⟩
+    return EnvCheck.checkTranslated buf o.threads checks
+
 def verifyInput (o : Options) (dirs target : RoBytes) (checks : EnvCheck.Checks) :
     BaseIO EnvCheck.Verdict := do
   if o.kexp then return ← verifyFile o target checks
+  if o.ndjson then return ← verifyNdjson o target checks
   let some (files,order) ← graph dirs target | return ioError
   let some buf ← translateFiles files.toRoBytes order o checks.specRoot | return EnvCheck.rejected
   if o.dump then
@@ -604,10 +643,10 @@ def withRoot (o : Options) (dirs target cert : RoBytes) : BaseIO EnvCheck.Verdic
   withExpectation o dirs target cert root.toRoBytes
 
 def run (argc : UInt64) : BaseIO UInt64 := do
-  let some dirs := LinBuf.allocTag 729 1 | return 2
-  let some target := LinBuf.allocTag 730 1 | return dirs.freeThen 2
+  let some dirs := LinBuf.allocTag 729 1 | return 3
+  let some target := LinBuf.allocTag 730 1 | return dirs.freeThen 3
   let initial : Options := {policy := policyStdAxioms, threads := 0, bench := false, explicitPath := false}
-  let some (o,dirs,target) ← parseArgs 1 (argc-1) initial dirs target | return 2
+  let some (o,dirs,target) ← parseArgs 1 (argc-1) initial dirs target | return 3
   let t0 ← Io.monoNanos
   let dirs := dirs.toRoBytes
   let target := target.toRoBytes

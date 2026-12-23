@@ -65,6 +65,7 @@ theorem Current.single
   obtain ⟨_,bind⟩ := sh.bind mem
   rw [pc,checkExpr] at chk
   case x_1 => cases sh <;> intros <;> rename_i impossible <;> cases impossible
+  case x_2 => cases sh <;> intros <;> rename_i impossible <;> cases impossible
   have pair : ∃ t v, c.step u (.mem op) = some (t,v) ∧ checkExpr t.child v e s.expr = some z := by
     cases sh <;> (obtain ⟨⟨_,_⟩,select,next⟩ := option_bind_some chk; exact ⟨_,_,select,next⟩)
   obtain ⟨t,v,select,next⟩ := pair

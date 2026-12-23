@@ -83,7 +83,9 @@ private theorem fromBytes (v : Bits w.bits) : Bits.ofBytes w.bits v.toBytes = v 
 private theorem storeWhole {loc : Loc} {cpu} (v : Bits w.bits)
     (whole : Physical.tears cpu .ordinary (loc.headD 0) loc.length = .ret false) :
     Physical.store cpu .ordinary .plain loc v = Prog.request (.store .plain (loc.place v)) := by
-  rw [Physical.store, Physical.split, whole]
+  rw [Physical.store, Physical.split]
+  dsimp only
+  rw [whole]
   cases w <;> rfl
 
 section
@@ -101,7 +103,9 @@ private theorem Runs.readScalar {v : Bits w.bits} {P} (o : Ordinary s.config r)
   refine .scalarLoc o plain restarts flat held (by simp [Bits.toBytes, Size.bytes])
     (by cases w <;> decide) (inWord aligned) low fun loc here len whole => ?_
   refine .bind (.done rfl (.lift ?_))
-  rw [Physical.load, Physical.split, whole]
+  rw [Physical.load, Physical.split]
+  dsimp only
+  rw [whole]
   refine ⟨trivial, .inl ⟨here ▸ permits_loc, fun seen same => ?_⟩⟩
   have value : v = 0#w.bits ||| Bits.zext w.bits (seen.read (8 * loc.length) loc) <<< 0 := by
     have size : v.toBytes.length = w.bytes := by simp [Bits.toBytes, Size.bytes]

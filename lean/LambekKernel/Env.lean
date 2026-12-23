@@ -49,17 +49,6 @@ def ctor : UInt32 := 6
 def recursor : UInt32 := 7
 end ConstKind
 
-namespace InductFlags
-def isRec : UInt32 := 1
-def isReflexive : UInt32 := 2
-def isNested : UInt32 := 4
-def isImpredicative : UInt32 := 8
-def isK : UInt32 := 16
-def hasProjections : UInt32 := 32
-def hasEta : UInt32 := 64
-def hasLargeElim : UInt32 := 128
-end InductFlags
-
 namespace WellKnown
 def Eq : UInt32 := 0
 def Eq_refl : UInt32 := 1

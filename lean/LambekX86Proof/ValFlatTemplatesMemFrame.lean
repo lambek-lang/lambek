@@ -58,7 +58,7 @@ theorem slotsLayout {frame slots start} (ok : slotsOK frame slots start = true) 
 variable {xs : NativeLower.Code} {fr : NativeLower.Frame}
 
 theorem checkedSlots (win : Window view p l f i j xs) (frame : f.native.frame = fr.spec) :
-    16 ≤ fr.spec.align ∧ fr.spec.align.isPowerOfTwo ∧ LayoutOK fr.spec fr.spec.slots 0 := by
+    16 ≤ fr.spec.align ∧ fr.spec.align.IsPowerOfTwo ∧ LayoutOK fr.spec fr.spec.slots 0 := by
   have ok := (checkFlatX86_frame win.ok win.layout win.member).1
   rw [frame,V5.frameOK] at ok
   split at ok

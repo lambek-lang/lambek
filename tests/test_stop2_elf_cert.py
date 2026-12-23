@@ -175,8 +175,10 @@ end ForestChaseCert
     print(f"Checking {name} ClosedDeadArmBundle ...", flush=True)
     run("lean", "-j2", "--stdin", "-o", work / f"{name}.olean", cwd=FOREST,
         data=proof.encode(), env=env, timeout=900)
+    # Lean 4.38 defines WellFounded.fixF via Classical.choice (Acc has no large elim),
+    # so LambekSpec's sparse matchers / Nat.land require standard Lean axioms (std).
     return ["--kernel-bin", BIN / "lambek-kernel-olean-native", "--kernel-threads", "8",
-            "--cert-mod", name, "--cert-policy", "constructive", "--olean-path", paths]
+            "--cert-mod", name, "--cert-policy", "std", "--olean-path", paths]
 
 
 def forests(work, x86):

@@ -104,48 +104,105 @@ private def rounds (win : Block) (work : Digest) (fuel : UInt64) : Digest :=
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-private def compress (hash : Digest) (block : Block) : Digest :=
+@[noinline] private def compress (hash : Digest) (block : Block) : Digest :=
   let work := rounds block hash 64
   ⟨hash.h0 + work.h0, hash.h1 + work.h1, hash.h2 + work.h2, hash.h3 + work.h3,
    hash.h4 + work.h4, hash.h5 + work.h5, hash.h6 + work.h6, hash.h7 + work.h7⟩
 
-def updateByte (state : State) (byte : UInt8) : State :=
-  let block := if state.totalBytes % 4 == 0 then advance state.block byte.toUInt32
-    else { state.block with w15 := (state.block.w15 <<< 8) ||| byte.toUInt32 }
-  let count := state.totalBytes + 1
-  if count % 64 == 0 then ⟨compress state.hash block, emptyBlock, count⟩
+@[inline] private def bswap32 (word : UInt32) : UInt32 :=
+  ((word &&& (0xff : UInt32)) <<< 24) ||| ((word &&& (0xff00 : UInt32)) <<< 8) |||
+  ((word >>> 8) &&& (0xff00 : UInt32)) ||| (word >>> 24)
+
+@[inline] private def updateWordBE (state : State) (word : UInt32) : State :=
+  let block := advance state.block word
+  let count := state.totalBytes + 4
+  if count &&& 63 == 0 then ⟨compress state.hash block, emptyBlock, count⟩
   else ⟨state.hash, block, count⟩
 
+@[inline] def updateByte (state : State) (byte : UInt8) : State :=
+  let block := if state.totalBytes &&& 3 == 0 then advance state.block byte.toUInt32
+    else { state.block with w15 := (state.block.w15 <<< 8) ||| byte.toUInt32 }
+  let count := state.totalBytes + 1
+  if count &&& 63 == 0 then ⟨compress state.hash block, emptyBlock, count⟩
+  else ⟨state.hash, block, count⟩
+
+@[noinline] private def updateWordBEUnaligned (state : State) (be : UInt32) (rem : UInt64) : State :=
+  if rem == 0 then updateWordBE state be
+  else if rem == 1 then
+    let block := { state.block with w15 := (state.block.w15 <<< 24) ||| (be >>> 8) }
+    let count3 := state.totalBytes + 3
+    if count3 &&& 63 == 0 then
+      ⟨compress state.hash block, advance emptyBlock (be &&& 0xff), count3 + 1⟩
+    else ⟨state.hash, advance block (be &&& 0xff), count3 + 1⟩
+  else if rem == 2 then
+    let block := { state.block with w15 := (state.block.w15 <<< 16) ||| (be >>> 16) }
+    let count2 := state.totalBytes + 2
+    if count2 &&& 63 == 0 then
+      ⟨compress state.hash block, advance emptyBlock (be &&& 0xffff), count2 + 2⟩
+    else ⟨state.hash, advance block (be &&& 0xffff), count2 + 2⟩
+  else
+    let block := { state.block with w15 := (state.block.w15 <<< 8) ||| (be >>> 24) }
+    let count1 := state.totalBytes + 1
+    if count1 &&& 63 == 0 then
+      ⟨compress state.hash block, advance emptyBlock (be &&& 0xffffff), count1 + 3⟩
+    else ⟨state.hash, advance block (be &&& 0xffffff), count1 + 3⟩
+
 def updateU32LE (state : State) (word : UInt32) : State :=
-  let state := updateByte state word.toUInt8
-  let state := updateByte state (word >>> 8).toUInt8
-  let state := updateByte state (word >>> 16).toUInt8
-  updateByte state (word >>> 24).toUInt8
+  updateWordBEUnaligned state (bswap32 word) (state.totalBytes &&& 3)
 
 def updateU64LE (state : State) (word : UInt64) : State :=
-  updateU32LE (updateU32LE state word.toUInt32) (word >>> 32).toUInt32
+  let rem := state.totalBytes &&& 3
+  let state := updateWordBEUnaligned state (bswap32 word.toUInt32) rem
+  updateWordBEUnaligned state (bswap32 (word >>> 32).toUInt32) rem
+
+@[noinline] def updateDigestLE (state : State) (d : Digest) : State :=
+  let rem := state.totalBytes &&& 3
+  let state := updateWordBEUnaligned state (bswap32 d.h0) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h1) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h2) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h3) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h4) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h5) rem
+  let state := updateWordBEUnaligned state (bswap32 d.h6) rem
+  updateWordBEUnaligned state (bswap32 d.h7) rem
 
 def updateRo (state : State) (src : RoBytes) (off len : UInt64) : State :=
   if len = 0 then state else updateRo (updateByte state (src.getByte off)) src (off+1) (len-1)
 termination_by len.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-private def pad (state : State) (fuel : UInt64) : State :=
-  if fuel = 0 then state else pad (updateByte state 0) (fuel-1)
-termination_by fuel.toNat
+private def updateLinBuf (state : State) (b : LinBuf) (off len : UInt64) : LinBuf × State :=
+  if len = 0 then (b, state) else
+  let byte := b.getByte off
+  updateLinBuf (updateByte state byte) b (off + 1) (len - 1)
+termination_by len.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-private def lengthBE (state : State) (bits fuel : UInt64) : Digest :=
-  if fuel = 0 then state.hash else
-  lengthBE (updateByte state (bits >>> 56).toUInt8) (bits <<< 8) (fuel-1)
-termination_by fuel.toNat
+private def padWords (state : State) (words : UInt64) : State :=
+  if words = 0 then state else padWords (updateWordBE state 0) (words-1)
+termination_by words.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def finish (state : State) : Digest :=
+@[noinline] def finish (state : State) : Digest :=
   let count := state.totalBytes
-  lengthBE (pad (updateByte state 128) ((119 - count % 64) % 64)) (count * 8) 8
+  let bits := count * 8
+  let state := updateByte state 128
+  let rem := (119 - (count &&& 63)) &&& 63
+  let align := rem &&& 3
+  let state :=
+    if align == 0 then state
+    else if align == 1 then updateByte state 0
+    else if align == 2 then updateByte (updateByte state 0) 0
+    else updateByte (updateByte (updateByte state 0) 0) 0
+  let state := padWords state (rem >>> 2)
+  let state := updateWordBE state (bits >>> 32).toUInt32
+  (updateWordBE state bits.toUInt32).hash
 
 def hashRo (src : RoBytes) : Digest := finish (updateRo init src 0 src.len)
+
+@[noinline] def hashLinBuf (b : LinBuf) : LinBuf × Digest :=
+  let (b, st) := updateLinBuf init b 0 b.len
+  (b, finish st)
 
 private def vector (msg expected : String) : Bool :=
   match Digest.parseHex (RoBytes.ofByteArray expected.toUTF8) with
@@ -161,6 +218,22 @@ private def vector (msg expected : String) : Bool :=
   "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
 #guard (finish (updateU64LE (updateU32LE init 0x64636261) 0x6c6b6a6968676665)).beq
   (hashRo (RoBytes.ofByteArray "abcdefghijkl".toUTF8))
+-- Test unaligned updateU32LE and updateDigestLE across all 4 byte alignments and 64-byte boundaries
+#guard Id.run do
+  let d : Digest := ⟨0x64636261, 0x68676665, 0x6c6b6a69, 0x706f6e6d,
+                     0x74737271, 0x78777675, 0x32317a79, 0x36353433⟩
+  let payload := "abcdefghijklmnopqrstuvwxyz123456"
+  for pfx in ["", "A", "AB", "ABC",
+              "01234567890123456789012345678901234567890123456789012345",
+              "012345678901234567890123456789012345678901234567890123456",
+              "0123456789012345678901234567890123456789012345678901234567",
+              "01234567890123456789012345678901234567890123456789012345678",
+              "012345678901234567890123456789012345678901234567890123456789012",
+              "0123456789012345678901234567890123456789012345678901234567890123"] do
+    let s1 := updateDigestLE (updateRo init (RoBytes.ofByteArray pfx.toUTF8) 0 pfx.utf8ByteSize.toUInt64) d
+    let s2 := hashRo (RoBytes.ofByteArray (pfx ++ payload).toUTF8)
+    if !(finish s1).beq s2 then return false
+  return true
 #guard (Digest.parseHex (RoBytes.ofByteArray
   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ag".toUTF8)).isNone
 

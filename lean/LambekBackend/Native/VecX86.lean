@@ -1286,7 +1286,9 @@ theorem decodeVecX86_encodeVecX86 (i : VecX86Instr) (rest : Bytes) :
     cases w <;> first | rfl | cases byteRex r.encoding (x.encoding/8) (b.encoding/8) <;> rfl
   | loadSseSib r b x sc d h | storeSseSib b x sc d r h =>
     rw [encodeVecX86, List.append_assoc, decode_sseHead _ _ _ _ _ r.encoding_lt x.encoding_lt b.encoding_lt]
-    rw [readVecMem, readSib_ok]
+    rw [readVecMem]
+    dsimp only
+    rw [readSib_ok]
     dsimp only [bind, Option.bind]
     rw [X86Xmm.ofEncoding_encoding]
     dsimp only [Option.bind]
@@ -1294,14 +1296,18 @@ theorem decodeVecX86_encodeVecX86 (i : VecX86Instr) (rest : Bytes) :
     all_goals first | rfl | intro e; cases e
   | loadVecSib wide r b x sc d h | storeVecSib wide b x sc d r h =>
     rw [encodeVecX86, decode_vecSib]
-    rw [readVecMem, readSib_ok]
+    rw [readVecMem]
+    dsimp only
+    rw [readSib_ok]
     dsimp only [bind, Option.bind]
     rw [X86Xmm.ofEncoding_encoding]
     dsimp only [Option.bind]
     rw [dite_eq_left h]
     all_goals first | rfl | intro e; cases e
   | loadVecSib512 r b x sc d h | storeVecSib512 b x sc d r h =>
-    rw [encodeVecX86, decode_vecSib512, readVecMem, readSib_ok]
+    rw [encodeVecX86, decode_vecSib512, readVecMem]
+    dsimp only
+    rw [readSib_ok]
     dsimp only [bind, Option.bind]
     rw [X86Xmm.ofEncoding_encoding]
     dsimp only [Option.bind]

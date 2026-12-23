@@ -24,7 +24,7 @@ def pushed (g : Frame) (bp : U64) (t : FileRegs) (v : V) :=
   if g.link then storeAt v bp (t.get .rbp) else v
 
 theorem reserved_bounds (size : g.spec.bytes ≤ bp.toNat) (start : bp.toNat % 16 = 0)
-    (bytes : g.spec.bytes % 16 = 0) (power : g.spec.align.isPowerOfTwo)
+    (bytes : g.spec.bytes % 16 = 0) (power : g.spec.align.IsPowerOfTwo)
     (mult : 16 ∣ g.spec.align) (small : g.spec.align < 2^64) :
     (reserved g bp).toNat % g.spec.align = 0 ∧
       ∃ pad, pad ≤ g.spec.align - 16 ∧

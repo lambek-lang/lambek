@@ -9,7 +9,7 @@ open _root_.X86 _root_.X86.User _root_.X86.User.Linux RuntimeWP Alu Ctrl
 structure Geometry (f : NativeFrame) (sp ret : Nat) : Prop where
   small : f.bytes ≤ pageBytes
   align : f.bytes ≠ 0 → f.align ≤ pageBytes
-  power : f.align.isPowerOfTwo
+  power : f.align.IsPowerOfTwo
   pad : f.bytes ≠ 0 → sp % f.align = 0
   aligned : sp % 8 = 0
   hi : sp + f.bytes ≤ ret

@@ -101,16 +101,16 @@ private def int (r : RoBytes) (p : UInt64) : Read Int :=
 bytes, as in CodecBin.scalar. Characters and lists occur only in erased proofs. -/
 
 private theorem validStep {b out : ByteArray} (hb : b.IsValidUTF8) (n : Nat)
-    (hn : n.isValidChar)
+    (hn : n.IsValidChar)
     (eq : out.data.toList = b.data.toList ++ String.utf8EncodeChar (Char.ofNatAux n hn)) :
     out.IsValidUTF8 := by
   obtain ⟨xs, rfl⟩ := hb
   refine ⟨xs ++ [Char.ofNatAux n hn], ByteArray.ext (Array.toList_inj.mp ?_)⟩
   rw [eq]
-  simp only [List.utf8Encode, List.toList_data_toByteArray, List.flatMap_append,
+  simp only [List.utf8Encode, List.flatMap_append,
     List.flatMap_cons, List.flatMap_nil, List.append_nil]
 
-private theorem scalarValue (n : Nat) (h : n.isValidChar) : (Char.ofNatAux n h).val.toNat = n := rfl
+private theorem scalarValue (n : Nat) (h : n.IsValidChar) : (Char.ofNatAux n h).val.toNat = n := rfl
 
 local macro "simpEncoding " : tactic =>
   `(tactic| simp only [ByteArray.data_push, Array.toList_push, List.append_assoc,
@@ -147,7 +147,7 @@ private def nameLoop (r : RoBytes) (stop : UInt64) :
     let z := v.toNat % 64
     if x < 240 then
       let n := x % 16 * 4096 + y * 64 + z
-      if h : 2047 < n ∧ n ≤ 65535 ∧ n.isValidChar ∧ UInt8.ofNat (n / 4096 % 16 + 224) = a ∧
+      if h : 2047 < n ∧ n ≤ 65535 ∧ n.IsValidChar ∧ UInt8.ofNat (n / 4096 % 16 + 224) = a ∧
           UInt8.ofNat (n / 64 % 64 + 128) = u ∧ UInt8.ofNat (n % 64 + 128) = v then
         nameLoop r stop k (p+3) (((b.push a).push u).push v) (validStep hb n h.2.2.1 (by
           simpEncoding
@@ -157,7 +157,7 @@ private def nameLoop (r : RoBytes) (stop : UInt64) :
     else if stop - p < 4 then .fail else
     let w := r.getByte (p+3)
     let n := x % 8 * 262144 + y * 4096 + z * 64 + w.toNat % 64
-    if h : 65535 < n ∧ n.isValidChar ∧ UInt8.ofNat (n / 262144 % 8 + 240) = a ∧
+    if h : 65535 < n ∧ n.IsValidChar ∧ UInt8.ofNat (n / 262144 % 8 + 240) = a ∧
         UInt8.ofNat (n / 4096 % 64 + 128) = u ∧ UInt8.ofNat (n / 64 % 64 + 128) = v ∧
         UInt8.ofNat (n % 64 + 128) = w then
       nameLoop r stop k (p+4) ((((b.push a).push u).push v).push w) (validStep hb n h.2.1 (by

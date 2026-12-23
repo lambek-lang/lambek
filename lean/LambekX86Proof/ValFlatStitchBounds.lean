@@ -10,7 +10,7 @@ variable {c : Context} {first top : Nat} {a b : IntRegs} {v y : V}
 
 theorem checkedAlignment (c : Context) :
     let f := c.fn.native.frame
-    f.bytes % 16 = 0 ∧ f.align.isPowerOfTwo ∧ 16 ∣ f.align := by
+    f.bytes % 16 = 0 ∧ f.align.IsPowerOfTwo ∧ 16 ∣ f.align := by
   have ok := (checkFlatX86_frame c.valid c.placed c.member).1
   rw [V5.frameOK] at ok
   split at ok

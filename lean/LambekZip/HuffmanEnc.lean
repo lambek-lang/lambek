@@ -1461,7 +1461,8 @@ theorem represents {x c p : UInt64} {prev : Option Nat} {xs : List Nat}
     dsimp only
     rw [show natToBits (0 : UInt64).toNat (0 : UInt64).toNat = [] from rfl, List.nil_append,
       readRun, ite_eq_left small]
-    rfl
+    · rfl
+    all_goals omega
   rename_i ge
   have lo : 3 ≤ c.toNat := UInt64.not_lt.mp ge
   have sub : (c-3).toNat = c.toNat-3 := UInt64.toNat_sub_of_le _ _ lo

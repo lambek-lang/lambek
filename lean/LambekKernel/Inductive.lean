@@ -1,5 +1,6 @@
 import LambekKernel.TypeChecker
 import LambekKernel.Quot
+import LambekKernel.AxiomCheck
 
 /-! Sequential checking of mutual inductive declarations. All section-local
 objects live in the worker slab. Only closed terms reach the LENV suffix. -/
@@ -45,7 +46,8 @@ def motive : UInt32 := 9
 def recFn : UInt32 := 10
 def recTy : UInt32 := 11
 def recName : UInt32 := 12
-def size : UInt32 := 13
+def inputFlags : UInt32 := 13
+def size : UInt32 := 14
 end Family
 namespace Intro
 def name : UInt32 := 0
@@ -203,19 +205,14 @@ def levelsFit (v : EnvView) (s : TcState) (u w : UInt32) : Decision :=
     | some (l, ok) => ({s with storage := .live a l n}, ok)
 
 def initLevel (v : EnvView) (s : TcState) (u : UInt32) : Decision :=
-  let (s, prop) := equiv v s u 0
+  let (s, flags) := get s Q.flags
   let s := put s Q.level u
-  if prop then (setFlag s InductFlags.isImpredicative, true) else
-  match s.storage with
-  | .exhausted => ({s with storage := .exhausted}, false)
-  | .live a l n =>
-    let (l, nz) := Level.isNeverZero (levelViewOfEnv v) l u
-    let s := {s with storage := .live a l n}
-    (if nz then setFlag s InductFlags.hasLargeElim else s, true)
+  if flags &&& InductFlags.isImpredicative != 0 then equiv v s u 0
+  else (s, true)
 
 /-- The key is absent for source families, and is the original specialized
 type former (including its parameters) for each nested copy. -/
-def enqueue (v : EnvView) (s : TcState) (b : Block) (name ty key nc : UInt32) : Result :=
+def enqueue (v : EnvView) (s : TcState) (b : Block) (name ty key nc inputFlags : UInt32) : Result :=
   if nc > ID_MASK / Intro.size then (s, NONE_ID) else
   let (s, bs, r) := telescope v s ty true b.depth
   let (s, t) := inspect v s r
@@ -235,7 +232,8 @@ def enqueue (v : EnvView) (s : TcState) (b : Block) (name ty key nc : UInt32) : 
   let s := put (put s (p+Family.name) name) (p+Family.head) head
   let s := put (put s (p+Family.key) key) (p+Family.arity) bs.len
   let s := put (put s (p+Family.indices) bs.off) (p+Family.ctors) cs
-  (put s (p+Family.count) nc, p)
+  let s := put (put s (p+Family.count) nc) (p+Family.inputFlags) inputFlags
+  (s, p)
 
 def initCtors (v : EnvView) (s : TcState) (cs off : UInt32) (fuel : UInt64) : TcState :=
   if fuel = 0 then s else
@@ -255,38 +253,70 @@ def reservedName (v : EnvView) (id : UInt32) (fuel : UInt64) : Bool :=
 termination_by fuel.toNat
 decreasing_by exact LambekStd.pred64_lt (by assumption)
 
+@[noinline] def cacheAllowed (s : TcState) (id : UInt32) (ok : Bool) : Decision :=
+  if ok then (walkPut s id.toUInt64 1, true) else negative s
+
+set_option wf.preprocess false in
 /-- Reject access to the reserved _nested namespace, including through
 structure names on projections. Inspect the wire terms before reduction. -/
-def allowedNames (v : EnvView) (id : UInt32) (fuel : UInt64) : Bool :=
-  if fuel = 0 then false else
+def allowedNamesLoop (v : EnvView) (s : TcState) (id : UInt32) (fuel : UInt64) : Decision :=
+  if _hf : fuel = 0 then negative s else
+  let (s, hit) := walkGet s id.toUInt64
+  if hit != NONE_ID then positive s else
   let t := v.readExpr id
-  if t.tag == ExprTag.const then !reservedName v t.a t.a.toUInt64
+  if t.tag == ExprTag.const then cacheAllowed s id (!reservedName v t.a t.a.toUInt64)
   else if t.tag == ExprTag.proj then
-    !reservedName v t.a t.a.toUInt64 && allowedNames v t.c (fuel-1)
-  else if t.tag == ExprTag.app then allowedNames v t.a (fuel-1) && allowedNames v t.b (fuel-1)
+    if reservedName v t.a t.a.toUInt64 then negative s else
+    let (s, ok) := allowedNamesLoop v s t.c (fuel-1)
+    cacheAllowed s id ok
+  else if t.tag == ExprTag.app then
+    let (s, ok) := allowedNamesLoop v s t.a (fuel-1)
+    if !ok then negative s else
+    let (s, ok) := allowedNamesLoop v s t.b (fuel-1)
+    cacheAllowed s id ok
   else if t.tag == ExprTag.lam || t.tag == ExprTag.forallE then
-    allowedNames v t.c (fuel-1) && allowedNames v t.d (fuel-1)
+    let (s, ok) := allowedNamesLoop v s t.c (fuel-1)
+    if !ok then negative s else
+    let (s, ok) := allowedNamesLoop v s t.d (fuel-1)
+    cacheAllowed s id ok
   else if t.tag == ExprTag.letE then
-    allowedNames v t.b (fuel-1) && allowedNames v t.c (fuel-1) && allowedNames v t.d (fuel-1)
-  else if t.tag == ExprTag.mdata then allowedNames v t.a (fuel-1)
-  else true
+    let (s, ok) := allowedNamesLoop v s t.b (fuel-1)
+    if !ok then negative s else
+    let (s, ok) := allowedNamesLoop v s t.c (fuel-1)
+    if !ok then negative s else
+    let (s, ok) := allowedNamesLoop v s t.d (fuel-1)
+    cacheAllowed s id ok
+  else if t.tag == ExprTag.mdata then
+    let (s, ok) := allowedNamesLoop v s t.a (fuel-1)
+    cacheAllowed s id ok
+  else cacheAllowed s id true
 termination_by fuel.toNat
-decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+decreasing_by all_goals exact LambekStd.pred64_lt _hf
+
+def allowedNames (v : EnvView) (s : TcState) (id : UInt32) (fuel : UInt64) : Decision :=
+  allowedNamesLoop v (startWalk s) id fuel
 
 def checkInductiveTypes (v : EnvView) (s : TcState) (b : Block) (off : UInt32) (fuel : UInt64) : Decision :=
   if fuel = 0 then positive s else
   let name := v.readAuxU32 off
   let ty := v.readAuxU32 (off+1)
   let nc := v.readAuxU32 (off+3)
-  if !allowedNames v ty b.depth then negative s else
+  let fl := v.readAuxU32 (off+4)
+  let blockMask := InductFlags.isImpredicative ||| InductFlags.hasLargeElim
+  let (s, allowOk) := allowedNames v s ty b.depth
+  if !allowOk then negative s else
   let (s, ok) := checkTypeIsSort v s ty b.depth
   if !ok || (v.findConst name).isSome then negative s else
-  let (s, r) := takeParams v s b ty 0 (off == b.decl.valExprId) b.params.len.toUInt64
-  let (s, p) := enqueue v s b name r NONE_ID nc
+  let (s, qFlags) := get s Q.flags
+  let first := off == b.decl.valExprId
+  if !first && (fl &&& blockMask) != (qFlags &&& blockMask) then negative s else
+  let s := if first then put s Q.flags (fl &&& blockMask) else s
+  let (s, r) := takeParams v s b ty 0 first b.params.len.toUInt64
+  let (s, p) := enqueue v s b name r NONE_ID nc fl
   if p == NONE_ID then negative s else
   let (s, cs) := get s (p+Family.ctors)
   let s := initCtors v s cs (v.readAuxU32 (off+2)) nc.toUInt64
-  checkInductiveTypes v s b (off+4) (fuel-1)
+  checkInductiveTypes v s b (off+5) (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
@@ -300,36 +330,56 @@ def findRow (s : TcState) (p col val : UInt32) (fuel : UInt64) : Result :=
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
+@[noinline] def cacheOccurs (s : TcState) (key : UInt64) (yes : Bool) : Decision :=
+  if yes then positive s else (walkPut s key 0, false)
+
+set_option wf.preprocess false in
 /-- With target NONE_ID search for any rigid family local. Otherwise
 search for a loose de Bruijn index (used by strict implicit inference). -/
-def occurs (v : EnvView) (s : TcState) (e target : UInt32) (fuel : UInt64) : Decision :=
-  if fuel = 0 then (markMissed s, true) else
+def occursLoop (v : EnvView) (s : TcState) (e target : UInt32) (fuel : UInt64) : Decision :=
+  if _hf : fuel = 0 then (markMissed s, true) else
   let (s, t) := inspect v s e
   let rigid := target == NONE_ID
   if t.tag == NONE_ID then (markMissed s, true) else
   if (if rigid then !hdrHasFVar t.hdr else hdrLooseBVarRange t.hdr <= target) then negative s else
-  if t.tag == ExprTag.bvar then (s, !rigid && t.a == target) else
-  if t.tag == ExprTag.fvar then
+  let key := packWords e target
+  let (s, hit) := walkGet s key
+  if hit != NONE_ID then negative s else
+  if t.tag == ExprTag.bvar then cacheOccurs s key (!rigid && t.a == target)
+  else if t.tag == ExprTag.fvar then
     let (s, first) := get s Q.first
     let (s, n) := get s Q.count
     let (s, p) := findRow s first Family.head e n.toUInt64
-    (s, p != 0)
+    cacheOccurs s key (p != 0)
   else if t.tag == ExprTag.app then
-    let (s, yes) := occurs v s t.a target (fuel-1)
-    if yes then positive s else occurs v s t.b target (fuel-1)
-  else if t.tag == ExprTag.mdata then occurs v s t.a target (fuel-1)
-  else if t.tag == ExprTag.proj then occurs v s t.c target (fuel-1)
-  else if t.tag == ExprTag.letE then
-    let (s, yes) := occurs v s t.b target (fuel-1)
+    let (s, yes) := occursLoop v s t.a target (fuel-1)
     if yes then positive s else
-    let (s, yes) := occurs v s t.c target (fuel-1)
-    if yes then positive s else occurs v s t.d (if rigid then target else target+1) (fuel-1)
+    let (s, yes) := occursLoop v s t.b target (fuel-1)
+    cacheOccurs s key yes
+  else if t.tag == ExprTag.mdata then
+    let (s, yes) := occursLoop v s t.a target (fuel-1)
+    cacheOccurs s key yes
+  else if t.tag == ExprTag.proj then
+    let (s, yes) := occursLoop v s t.c target (fuel-1)
+    cacheOccurs s key yes
+  else if t.tag == ExprTag.letE then
+    let (s, yes) := occursLoop v s t.b target (fuel-1)
+    if yes then positive s else
+    let (s, yes) := occursLoop v s t.c target (fuel-1)
+    if yes then positive s else
+    let (s, yes) := occursLoop v s t.d (if rigid then target else target+1) (fuel-1)
+    cacheOccurs s key yes
   else if t.tag == ExprTag.forallE || t.tag == ExprTag.lam then
-    let (s, yes) := occurs v s t.c target (fuel-1)
-    if yes then positive s else occurs v s t.d (if rigid then target else target+1) (fuel-1)
-  else negative s
+    let (s, yes) := occursLoop v s t.c target (fuel-1)
+    if yes then positive s else
+    let (s, yes) := occursLoop v s t.d (if rigid then target else target+1) (fuel-1)
+    cacheOccurs s key yes
+  else cacheOccurs s key false
 termination_by fuel.toNat
-decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+decreasing_by all_goals exact LambekStd.pred64_lt _hf
+
+def occurs (v : EnvView) (s : TcState) (e target : UInt32) (fuel : UInt64) : Decision :=
+  occursLoop v (startWalk s) e target fuel
 
 def checkUniformLevels (v : EnvView) (off params : UInt32) (fuel : UInt64) : Bool :=
   if fuel = 0 then true else
@@ -428,13 +478,15 @@ def copyFamilies (v : EnvView) (s : TcState) (b : Block) (f : ExprNode)
     let (s, ok) := checkNestedKey v s key b.depth
     if !ok then negative s else
     let (s, ty) := specializeNested v s d f args b.depth
+    let (s, bad) := occurs v s ty NONE_ID b.depth
+    if bad then negative s else
     let (s, ok) := checkTypeIsSort v s ty b.depth
     if !ok then negative s else
-    let (s, p) := enqueue v s b name ty key d.extraLen
+    let (s, p) := enqueue v s b name ty key d.extraLen 0
     if p == NONE_ID then negative s else
     let (s, cs) := get s (p+Family.ctors)
     let (s, ok) := copyCtors v s b f args cs d.extraOff d.extraLen.toUInt64
-    if !ok then negative s else copyFamilies v s b f args (off+4) (fuel-1)
+    if !ok then negative s else copyFamilies v s b f args (off+5) (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 where
@@ -473,9 +525,128 @@ def nestedHead (v : EnvView) (s : TcState) (b : Block) (e : UInt32) : Result :=
       let (s, x) := get s (p+Family.head)
       apps v s x (args+d.metaB) (n-d.metaB)
 
-/-- Two pre-order traversals. The first converts all uniform occurrences
-to section locals. The second cuts out maximal nested applications. -/
-def translate (v : EnvView) (s : TcState) (b : Block) (e : UInt32)
+def tMemoProbe (memo : LinU64Buf) (key : UInt32) (slot fuel : UInt64) : LinU64Buf × UInt32 :=
+  let entry := memo.get slot
+  if entry == 0xffffffffffffffff then (memo, NONE_ID)
+  else if entry.toUInt32 == key then (memo, highWord entry)
+  else if fuel = 0 then (memo, NONE_ID)
+  else tMemoProbe memo key ((slot + 1) &&& 4095) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def tMemoPutProbe (memo : LinU64Buf) (key val : UInt32) (slot fuel : UInt64) : LinU64Buf :=
+  let entry := memo.get slot
+  if entry == 0xffffffffffffffff || entry.toUInt32 == key then
+    memo.set slot (packWords key val)
+  else if fuel = 0 then
+    memo.set slot (packWords key val)
+  else tMemoPutProbe memo key val ((slot + 1) &&& 4095) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+@[noinline] def tMemoGet (memo : LinU64Buf) (key : UInt32) : LinU64Buf × UInt32 :=
+  tMemoProbe memo key ((ExprHeader.mixHash32 0 key).toUInt64 &&& 4095) 7
+
+@[noinline] def tMemoPut (memo : LinU64Buf) (key val : UInt32) : LinU64Buf :=
+  if val == NONE_ID then memo else
+  tMemoPutProbe memo key val ((ExprHeader.mixHash32 0 key).toUInt64 &&& 4095) 7
+
+structure TransWork where
+  st : TcState
+  memo : LinU64Buf
+  stack : LinU32Vec
+
+inductive TransStep where
+  | finish (s : TcState) (res : UInt32)
+  | next (w : TransWork) (cur : UInt32) (up : Bool)
+
+@[noinline] def pushFrame (stack : LinU32Vec) (e stage r0 r1 : UInt32) : Option LinU32Vec :=
+  match stack.reserve 4 with
+  | none => none
+  | some stack => some ((((stack.push e).push stage).push r0).push r1)
+
+@[noinline] def twFinish (s : TcState) (memo : LinU64Buf) (stack : LinU32Vec) (res : UInt32) : TransStep :=
+  memo.freeThen (stack.freeThen (.finish s res))
+
+@[noinline] def twPush (s : TcState) (memo : LinU64Buf) (stack : LinU32Vec)
+    (e stage r0 r1 nextCur : UInt32) : TransStep :=
+  match pushFrame stack e stage r0 r1 with
+  | none => memo.freeThen (.finish s NONE_ID)
+  | some stack => .next ⟨s, memo, stack⟩ nextCur false
+
+@[noinline] def translateStep (v : EnvView) (w : TransWork) (b : Block) (nested : Bool)
+    (cur : UInt32) (up : Bool) : TransStep :=
+  let ⟨s, memo, stack⟩ := w
+  if up then
+    if stack.len == 0 then twFinish s memo stack cur else
+    let base := stack.len - 4
+    let orig := stack.get base
+    let stage := stack.get (base + 1)
+    let r0 := stack.get (base + 2)
+    let r1 := stack.get (base + 3)
+    let stack := stack.truncate base
+    let (s, t) := inspect v s orig
+    if stage == 0 then
+      let unchanged := if t.tag == ExprTag.proj then cur == t.c else cur == t.a
+      let (s, out) := if unchanged then (s, orig)
+        else if t.tag == ExprTag.proj then proj v s t.a t.b cur
+        else metadataExpr v s cur
+      .next ⟨s, tMemoPut memo orig out, stack⟩ out true
+    else if stage == 1 then
+      let right := if t.tag == ExprTag.app then t.b else t.d
+      twPush s memo stack orig 2 cur 0 right
+    else if stage == 2 then
+      let l := if t.tag == ExprTag.app then t.a else t.c
+      let r := if t.tag == ExprTag.app then t.b else t.d
+      let (s, out) := if r0 == l && cur == r then (s, orig)
+        else binary v s t.tag t.a t.b r0 cur
+      .next ⟨s, tMemoPut memo orig out, stack⟩ out true
+    else if stage == 3 then
+      twPush s memo stack orig 4 cur 0 t.c
+    else if stage == 4 then
+      twPush s memo stack orig 5 r0 cur t.d
+    else
+      let (s, out) := if r0 == t.b && r1 == t.c && cur == t.d then (s, orig)
+        else letExpr v s t.a r0 r1 cur t.e
+      .next ⟨s, tMemoPut memo orig out, stack⟩ out true
+  else
+    let (memo, hit) := tMemoGet memo cur
+    if hit != NONE_ID then .next ⟨s, memo, stack⟩ hit true else
+    let (s, t) := inspect v s cur
+    if t.tag == NONE_ID then twFinish s memo stack NONE_ID else
+    if nested && !hdrHasFVar t.hdr then .next ⟨s, memo, stack⟩ cur true else
+    let (s, r) := if t.tag == ExprTag.app || t.tag == ExprTag.const then
+        if nested then nestedHead v s b cur else uniformHead v s b cur
+      else result s cur
+    if r == NONE_ID then twFinish s memo stack NONE_ID else
+    if r != cur then .next ⟨s, tMemoPut memo cur r, stack⟩ r true else
+    if t.tag == ExprTag.app || t.tag == ExprTag.forallE || t.tag == ExprTag.lam then
+      let l := if t.tag == ExprTag.app then t.a else t.c
+      twPush s memo stack cur 1 0 0 l
+    else if t.tag == ExprTag.letE then
+      twPush s memo stack cur 3 0 0 t.b
+    else if t.tag == ExprTag.proj then
+      twPush s memo stack cur 0 0 0 t.c
+    else if t.tag == ExprTag.mdata then
+      twPush s memo stack cur 0 0 0 t.a
+    else .next ⟨s, tMemoPut memo cur cur, stack⟩ cur true
+
+def translateIter (v : EnvView) (w : TransWork) (b : Block) (nested : Bool)
+    (cur : UInt32) (up : Bool) (steps : UInt64) : Result :=
+  if steps = 0 then
+    let ⟨s, memo, stack⟩ := w
+    memo.freeThen (stack.freeThen (s, NONE_ID))
+  else if cur == NONE_ID then
+    let ⟨s, memo, stack⟩ := w
+    memo.freeThen (stack.freeThen (s, NONE_ID))
+  else
+  match translateStep v w b nested cur up with
+  | .finish s res => (s, res)
+  | .next w cur up => translateIter v w b nested cur up (steps - 1)
+termination_by steps.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def translateSmall (v : EnvView) (s : TcState) (b : Block) (e : UInt32)
     (nested : Bool) (fuel : UInt64) : Result :=
   if fuel = 0 then (s, NONE_ID) else
   let (s, t) := inspect v s e
@@ -488,24 +659,38 @@ def translate (v : EnvView) (s : TcState) (b : Block) (e : UInt32)
   if t.tag == ExprTag.app || t.tag == ExprTag.forallE || t.tag == ExprTag.lam then
     let l := if t.tag == ExprTag.app then t.a else t.c
     let r := if t.tag == ExprTag.app then t.b else t.d
-    let (s, x) := translate v s b l nested (fuel-1)
+    let (s, x) := translateSmall v s b l nested (fuel-1)
     if x == NONE_ID then (s, NONE_ID) else
-    let (s, y) := translate v s b r nested (fuel-1)
+    let (s, y) := translateSmall v s b r nested (fuel-1)
     if x == l && y == r then (s, e) else binary v s t.tag t.a t.b x y
   else if t.tag == ExprTag.letE then
-    let (s, ty) := translate v s b t.b nested (fuel-1)
-    let (s, x) := translate v s b t.c nested (fuel-1)
-    let (s, y) := translate v s b t.d nested (fuel-1)
+    let (s, ty) := translateSmall v s b t.b nested (fuel-1)
+    let (s, x) := translateSmall v s b t.c nested (fuel-1)
+    let (s, y) := translateSmall v s b t.d nested (fuel-1)
     if ty == t.b && x == t.c && y == t.d then (s, e) else letExpr v s t.a ty x y t.e
   else if t.tag == ExprTag.proj then
-    let (s, x) := translate v s b t.c nested (fuel-1)
+    let (s, x) := translateSmall v s b t.c nested (fuel-1)
     if x == t.c then (s, e) else proj v s t.a t.b x
   else if t.tag == ExprTag.mdata then
-    let (s, x) := translate v s b t.a nested (fuel-1)
+    let (s, x) := translateSmall v s b t.a nested (fuel-1)
     if x == t.a then (s, e) else metadataExpr v s x
   else (s, e)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+
+def translate (v : EnvView) (s : TcState) (b : Block) (e : UInt32)
+    (nested : Bool) (fuel : UInt64) : Result :=
+  let (s, t) := inspect v s e
+  if t.tag == NONE_ID then (s, NONE_ID) else
+  if nested && !hdrHasFVar t.hdr then (s, e) else
+  if hdrDepth t.hdr < 10 then translateSmall v s b e nested fuel else
+  match LinU64Buf.allocTag 701 4096 with
+  | none => (s, NONE_ID)
+  | some memo =>
+    match LinU32Vec.allocTag 702 256 with
+    | none => memo.freeThen (s, NONE_ID)
+    | some stack =>
+      translateIter v ⟨s, memo.fill 0xffffffffffffffff, stack⟩ b nested e false (fuel * 8 + 1024)
 
 def validApp (v : EnvView) (s : TcState) (e : UInt32) (depth : UInt64) :
     TcState × UInt32 × UInt32 × UInt32 :=
@@ -560,35 +745,26 @@ def checkField (v : EnvView) (s : TcState) (b : Block) (ty : UInt32) : Decision 
   let s := if t.tag == ExprTag.forallE && recArg then setFlag s InductFlags.isReflexive else s
   if b.decl.metaA != 0 then positive s else checkPositivity v s w b.depth
 
-/-- A non-proof field must itself occur as a bare index. This condition
-is only used for deciding large elimination of a singleton. -/
-def checkFields (v : EnvView) (s : TcState) (b : Block) (fs : Binders) (args n : UInt32)
-    (large : Bool) (fuel : UInt64) : Decision :=
-  if fuel = 0 then
-    if large then (setFlag s InductFlags.hasLargeElim, true) else (s, true)
-  else
-    let i := fs.off+(fuel-1).toUInt32
-    let (s, ty) := get s (i+2*fs.len)
-    let (s, ok) := checkField v s b ty
-    if !ok then negative s else
-    if !large then checkFields v s b fs args n false (fuel-1) else
-    let (s, x) := get s i
-    let (s, index) := inIndices s x args n.toUInt64
-    let (s, proof) := isProp v s ty b.depth
-    checkFields v s b fs args n (index || proof) (fuel-1)
+def checkFields (v : EnvView) (s : TcState) (b : Block) (fs : Binders) (fuel : UInt64) : Decision :=
+  if fuel = 0 then positive s else
+  let i := fs.off+(fuel-1).toUInt32
+  let (s, ty) := get s (i+2*fs.len)
+  let (s, ok) := checkField v s b ty
+  if !ok then negative s else checkFields v s b fs (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
 def prepareCtor (v : EnvView) (s : TcState) (b : Block) (ty : UInt32) (original : Bool) : Result :=
   if !original then (s, ty) else
-  if !allowedNames v ty b.depth then (s, NONE_ID) else
+  let (s, allowOk) := allowedNames v s ty b.depth
+  if !allowOk then (s, NONE_ID) else
   let (s, t) := takeParams v s b ty 0 false b.params.len.toUInt64
   let (s, t) := translate v s b t false b.depth
   let (s, ok) := checkTypeIsSort v s t b.depth
   (s, if ok then t else NONE_ID)
 
 def checkConstructors (v : EnvView) (s : TcState) (b : Block) (p cs : UInt32)
-    (original singleton : Bool) (fuel : UInt64) : Decision :=
+    (original : Bool) (fuel : UInt64) : Decision :=
   if fuel = 0 then positive s else
   let (s, name) := get s (cs+Intro.name)
   if original && (v.findConst name).isSome then negative s else
@@ -599,16 +775,13 @@ def checkConstructors (v : EnvView) (s : TcState) (b : Block) (p cs : UInt32)
   if !ok then negative s else
   let (s, head) := push s ty NONE_ID 0
   let (s, fs, r) := telescope v s ty false b.depth
-  let (s, owner, args, n) := validApp v s r b.depth
+  let (s, owner, _, _) := validApp v s r b.depth
   if head == NONE_ID || owner != p then negative s else
-  let (s, count) := get s Q.count
-  let (s, flags) := get s Q.flags
-  let testLarge := singleton && count == 1 && flags &&& InductFlags.hasLargeElim == 0
-  let (s, ok) := checkFields v s b fs args n testLarge fs.len.toUInt64
+  let (s, ok) := checkFields v s b fs fs.len.toUInt64
   if !ok then negative s else
   let s := put (put s (cs+Intro.head) head) (cs+Intro.fields) fs.off
   let s := put (put s (cs+Intro.count) fs.len) (cs+Intro.result) r
-  checkConstructors v s b p (cs+Intro.size) original singleton (fuel-1)
+  checkConstructors v s b p (cs+Intro.size) original (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
@@ -618,34 +791,68 @@ def checkQueue (v : EnvView) (s : TcState) (b : Block) (p : UInt32) (fuel : UInt
   let (s, cs) := get s (p+Family.ctors)
   let (s, nc) := get s (p+Family.count)
   let (s, key) := get s (p+Family.key)
-  let (s, ok) := checkConstructors v s b p cs (key == NONE_ID)
-    (b.decl.metaB == 1 && nc == 1) nc.toUInt64
+  let (s, ok) := checkConstructors v s b p cs (key == NONE_ID) nc.toUInt64
   if !ok then negative s else
   let (s, next) := get s (p+Family.next)
   checkQueue v s b next (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
-@[noinline] def flagIf (flags mask : UInt32) (ok : Bool) : UInt32 :=
-  if ok then flags ||| mask else flags
+def levelNeverZero (v : EnvView) (s : TcState) (u : UInt32) : Decision :=
+  match s.storage with
+  | .exhausted => ({s with storage := .exhausted}, false)
+  | .live a l n =>
+    let (l, nz) := Level.isNeverZero (levelViewOfEnv v) l u
+    ({s with storage := .live a l n}, nz)
 
-def deriveFlags (s : TcState) (b : Block) (p : UInt32) : Result :=
-  let (s, flags) := get s Q.flags
-  let (s, n) := get s Q.count
-  let (s, nc) := get s Q.minors
+def validateSourceFlags (s : TcState) (b : Block) (p : UInt32)
+    (isImp isRec isNested isPropLevel : Bool) (fuel : UInt64) : Decision :=
+  if fuel = 0 then positive s else
+  let (s, fl) := get s (p+Family.inputFlags)
   let (s, ni) := get s (p+Family.arity)
   let (s, cs) := get s (p+Family.ctors)
-  let prop := flags &&& InductFlags.isImpredicative != 0
-  let one := n == 1 && nc == 1
-  let projOk := one && ni == 0
-  let eta := projOk && flags &&& (InductFlags.isRec ||| InductFlags.isImpredicative) == 0
-  let flags := flagIf flags InductFlags.isNested (n > b.decl.metaB)
-  let flags := flagIf flags InductFlags.hasProjections (projOk)
-  let flags := flagIf flags InductFlags.hasEta (eta)
-  let flags := flagIf flags InductFlags.hasLargeElim (n == 1 && nc == 0)
-  if !one || !prop then (s, flags) else
-  let (s, nf) := get s (cs+Intro.count)
-  (s, if nf == 0 then flags ||| InductFlags.isK else flags)
+  let (s, nc) := get s (p+Family.count)
+  let wantK := fl &&& InductFlags.isK != 0
+  let wantProj := fl &&& InductFlags.hasProjections != 0
+  let wantEta := fl &&& InductFlags.hasEta != 0
+  let (s, kOk) := if !wantK then positive s else
+    if b.decl.metaB != 1 || isNested || !isPropLevel || nc != 1 then negative s else
+    let (s, nf) := get s (cs+Intro.count)
+    (s, nf == 0)
+  let projOk := !wantProj || (!isImp && nc == 1 && ni == 0)
+  let etaOk := !wantEta || (wantProj && !isRec && !isNested)
+  if !kOk || !projOk || !etaOk then negative s else
+  let full := fl ||| (if isRec then InductFlags.isRec else 0) |||
+    (if isNested then InductFlags.isNested else 0)
+  let s := put s (p+Family.inputFlags) full
+  let (s, next) := get s (p+Family.next)
+  validateSourceFlags s b next isImp isRec isNested isPropLevel (fuel-1)
+termination_by fuel.toNat
+decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+
+def validateFlags (v : EnvView) (s : TcState) (b : Block) (first : UInt32) : TcState × Option UInt32 :=
+  let (s, qFlags) := get s Q.flags
+  let (s, n) := get s Q.count
+  let (s, level) := get s Q.level
+  let isImp := qFlags &&& InductFlags.isImpredicative != 0
+  let hasLarge := qFlags &&& InductFlags.hasLargeElim != 0
+  let isRec := qFlags &&& InductFlags.isRec != 0
+  let isNested := n > b.decl.metaB
+  let (s, isPropLevel) := equiv v s level 0
+  let (s, neverZero) := levelNeverZero v s level
+  if isImp && (!isPropLevel || hasLarge) then (s, none) else
+  let (s, ok) := validateSourceFlags s b first isImp isRec isNested isPropLevel b.decl.metaB.toUInt64
+  if !ok then (s, none) else
+  let (s, firstFl) := get s (first+Family.inputFlags)
+  let (s, firstNc) := get s (first+Family.count)
+  let largeOk := !hasLarge || (!isImp && (neverZero ||
+    (b.decl.metaB == 1 && !isNested &&
+      (firstNc == 0 || firstFl &&& InductFlags.isK != 0 || firstFl &&& InductFlags.hasEta != 0))))
+  if !largeOk then (s, none) else
+  let blockFlags := (qFlags &&& (InductFlags.isRec ||| InductFlags.isImpredicative ||| InductFlags.hasLargeElim)) |||
+    (if isNested then InductFlags.isNested else 0) |||
+    (if b.decl.metaB == 1 && !isNested then (firstFl &&& InductFlags.isK) else 0)
+  (s, some blockFlags)
 
 structure RecContext where
   block : Block
@@ -842,6 +1049,7 @@ def synthesize (v : EnvView) (s : TcState) (ctx : RecContext) (first : UInt32) :
   if !ok then negative s else
   let (s, ok) := makeStage v s ctx first n .types depth
   if !ok then negative s else
+  if ctx.flags &&& InductFlags.hasLargeElim == 0 then positive s else
   makeStage v s ctx first n .rules depth
 
 /-- Alpha-rename the fresh universe to an unused wire name while checking.
@@ -877,15 +1085,18 @@ def validate (v : EnvView) (s : TcState) (b : Block) : TcState × Option RecCont
   let (s, first) := get s Q.first
   let (s, ok) := checkQueue v s b first b.depth
   if !ok then (s, none) else
-  let (s, flags) := deriveFlags s b first
-  let (s, n) := get s Q.count
-  let (s, m) := get s Q.minors
-  let (s, off) := allocBinders s (n+m)
-  if off == NONE_ID then (s, none) else
-  let (s, target) := motiveSort v s d flags
-  let ctx : RecContext := ⟨b, ⟨off,n+m⟩, n, flags, target⟩
-  let (s, ok) := synthesize v s ctx first
-  if !ok || s.missedConst then (s, none) else (s, some ctx)
+  let (s, flagsOpt) := validateFlags v s b first
+  match flagsOpt with
+  | none => (s, none)
+  | some flags =>
+    let (s, n) := get s Q.count
+    let (s, m) := get s Q.minors
+    let (s, off) := allocBinders s (n+m)
+    if off == NONE_ID then (s, none) else
+    let (s, target) := motiveSort v s d flags
+    let ctx : RecContext := ⟨b, ⟨off,n+m⟩, n, flags, target⟩
+    let (s, ok) := synthesize v s ctx first
+    if !ok || s.missedConst then (s, none) else (s, some ctx)
 
 /- Name interning. The numeric suffix is decimal, including for indices
 larger than nine. The same bytes feed the name hash and the LENV pool. -/
@@ -1174,15 +1385,16 @@ def emitFamilies (v : EnvView) (e : Phase1Env) (s : TcState) (ctx : RecContext)
   let (s, ni) := get s (p+Family.arity)
   let (s, cs) := get s (p+Family.ctors)
   let (s, nc) := get s (p+Family.count)
+  let (s, famFlags) := get s (p+Family.inputFlags)
   let (s, next) := get s (p+Family.next)
   let (e, pos) := inductPos e
   match e.addConst ⟨ConstKind.induct,ctx.block.idx,name,d.lparamsOff,d.lparamsLen,
-      v.readAuxU32 (off+1),NONE_ID,ni,d.typeExprId,pos,nc,ctx.flags⟩ with
+      v.readAuxU32 (off+1),NONE_ID,ni,d.typeExprId,pos,nc,famFlags⟩ with
   | none => s.freeThen none
   | some e =>
     match emitCtors e s ctx.block name cs 0 nc.toUInt64 with
     | none => none
-    | some (e,s,_) => emitFamilies v e s ctx next (off+4) (fuel-1)
+    | some (e,s,_) => emitFamilies v e s ctx next (off+5) (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
@@ -1455,17 +1667,20 @@ def emitRecursors (v : EnvView) (e : Phase1Env) (s : TcState) (d : Discharge)
   let (s, nc) := get s (p+Family.count)
   let (s, next) := get s (p+Family.next)
   let (e, pos) := inductPos e
+  let large := d.ctx.flags &&& InductFlags.hasLargeElim != 0
+  let numRules := if large then nc else 0
   match saveClosed v e s d ty ExprTag.forallE with
   | none => none
   | some (e,s,id) =>
-    match ruleHeader e d.ctx ni nc with
+    match ruleHeader e d.ctx ni numRules with
     | none => s.freeThen none
     | some e =>
-      match emitRules v e s d cs nc.toUInt64 with
+      let res := if large then emitRules v e s d cs nc.toUInt64 else some (e,s,0)
+      match res with
       | none => none
       | some (e,s,_) =>
         match e.addConst ⟨ConstKind.recursor,d.ctx.block.idx,name,d.us.params,d.us.count,id,
-            parent,0,d.ctx.block.params.len,pos,5+3*nc,d.ctx.flags &&& InductFlags.isK⟩ with
+            parent,0,d.ctx.block.params.len,pos,5+3*numRules,d.ctx.flags &&& InductFlags.isK⟩ with
         | none => s.freeThen none
         | some e => emitRecursors v e s d next (fuel-1)
 termination_by fuel.toNat
@@ -1547,6 +1762,7 @@ decreasing_by all_goals exact pred64_lt (by assumption)
 @[noinline] def runWaveWithSnap (snapBuf : LinBuf) (env : Phase1Env) (st : TcState)
     (quotInit : Bool) (idx snapCount : UInt32) (fuel : UInt64) : WaveStep :=
   let view := EnvView.ofDelta snapBuf.toRoBytes env.src.ro env.src.baseHdrs
+  let st := {st with magicMask := AxiomCheck.computeMagicMask view}
   runWaveLoop view env st quotInit false idx snapCount fuel
 
 def runPhase1Wavefronts (env : Phase1Env) (st : TcState) (quotInit : Bool)

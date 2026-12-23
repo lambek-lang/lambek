@@ -56,7 +56,8 @@ private def enumDecl (e : Env) (d : EnumSig) : Emit Env := do
     let t := args.foldr (fun (x,u) v => mkForall .anonymous .implicit u (v.abstract #[x]))
       (ts.foldr arr result)
     ctors := ctors.push (← nameId (ctorName e d.name n), ← encode t)
-  let info : InductType := ⟨← nameId name, ← encode (bindType args (mkSort Level.one)), ctors⟩
+  let info : InductType := ⟨← nameId name, ← encode (bindType args (mkSort Level.one)), ctors,
+    InductFlags.hasLargeElim⟩
   modify (·.addInduct info #[] xs.length.toUInt32)
   return ⟨{ globals := { g with enums := g.enums ++ [d] } }, (d.name, xs) :: e.extra, none⟩
 

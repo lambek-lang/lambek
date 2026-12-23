@@ -129,12 +129,12 @@ def choose (s : MSSACore) (choice : RawChoice) : MSSACore :=
 theorem choose_here (s : MSSACore) (choice : RawChoice) :
     (choose s choice).choice = choice := ite_eq_left rfl
 
-theorem pow2_iff (n : Nat) : Verify.pow2 n = true ↔ n.isPowerOfTwo := by
+theorem pow2_iff (n : Nat) : Verify.pow2 n = true ↔ n.IsPowerOfTwo := by
   simp only [Verify.pow2,Bool.and_eq_true,bne_iff_ne,beq_iff_eq,
     Nat.ne_zero_and_sub_one_eq_zero_iff_isPowerOfTwo]
 
 theorem alignedSlot {frame : Nat} (pow : Verify.pow2 al = true)
-    (power : frame.isPowerOfTwo) (le : al ≤ frame) (sp : top % frame = 0)
+    (power : frame.IsPowerOfTwo) (le : al ≤ frame) (sp : top % frame = 0)
     (slot : off % al = 0) : (top+off) % al = 0 := by
   obtain ⟨i,rfl⟩ := (pow2_iff al).mp pow
   obtain ⟨j,rfl⟩ := power
@@ -160,7 +160,7 @@ theorem stackAlloc {next} (ready : ReadyHost e h .any launch W)
     (path : Inside (.step (.stackAlloc k n al d) next) fn.body)
     (slot : fr.stack.lookup k = some off)
     (win : Window view p l f i j [.x (.leaDisp r .rsp off)])
-    (link : fr.link = true) (power : fr.spec.align.isPowerOfTwo)
+    (link : fr.link = true) (power : fr.spec.align.IsPowerOfTwo)
     (le : al ≤ fr.spec.align) (slotAlign : off % al = 0) (size : off+n ≤ fr.spec.bytes)
     (idx : Indexed state.heap) (fresh : state.heap.getBlock state.heap.nextLoc = none)
     (unused : state.stackSlots.lookup k = none)

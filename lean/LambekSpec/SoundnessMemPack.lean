@@ -2186,6 +2186,7 @@ theorem pushStack_trapped {c low high sv len ptr ar top j frame mem}
     Conc.memory p ft limit choice s t (.pushStack n al c low high sv len ptr ar top j frame mem) =
       some ({s with status := .trapped},t,.stackOverflow) := by
   rw [Conc.memory]
+  dsimp only
   split
   · rfl
   rename_i fit
@@ -2204,6 +2205,7 @@ theorem pushStack {c low high sv len ptr ar top j frame mem}
   intro addr result
   unfold result
   rw [Conc.memory]
+  dsimp only
   split
   · rfl
   rename_i fits
@@ -2256,7 +2258,8 @@ theorem pushStack {c low high sv len ptr ar top j frame mem}
     have caps := res.inputs (depth := depth) (prev := prev) (next := sv) pos loc first last p g t
     refine ⟨l,h,x,z,z',depth,prev,rest,?_,res,wf'',take,ctx.act.stack.1 _ _ _ (Ctx.take_inv take).1,
       prod,fresh,bind,finish,updateCaps (preserves stable) ?_ more,caps.1,caps.2,?_⟩
-    · rw [Conc.allocate,res.alloc]; rfl
+    · rw [Conc.allocate, show choice.allocAddr.getD (paddedStackBytes s.nextAddr al) = addr from rfl, res.alloc]
+      rfl
     · apply capsClosed
       intro k cap m
       have names : x.names = a.ctx.names := by

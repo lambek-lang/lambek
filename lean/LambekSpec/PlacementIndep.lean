@@ -2777,7 +2777,9 @@ private theorem goodTransition (addr : p.usesAddrObs = false) (no : p.hasExtern 
     | ghost => exact goodGhost tab gn _ _
     | mem => exact goodMemory tab gn _ _
     | effect => exact goodEffect tab gn _ _
-  case call => exact goodCall addr no tab g _ _ _ _ (Bool.or_eq_false_iff.mp safe).2
+  case call =>
+    rw [Safe, Prog.uses] at safe
+    exact goodCall addr no tab g _ _ _ _ (Bool.or_eq_false_iff.mp safe).2
   case tailCall =>
     apply postBind; intro _ _
     apply postBind; intro _ eq
@@ -2791,8 +2793,10 @@ private theorem goodTransition (addr : p.usesAddrObs = false) (no : p.hasExtern 
     apply postBind; intro _ eq
     have gu := Good.bindVals (r := r.advance _) g eq
     have child := tab _ _ hit
+    rw [Safe, Prog.uses] at safe
     exact postSome ⟨tab.insert child,(Bool.or_eq_false_iff.mp safe).2,gu.2⟩
   case jp =>
+    rw [Safe, Prog.uses] at safe
     obtain ⟨body,next⟩ := Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp safe).2
     exact postSome ⟨tab,next,ctrl.insert _ _ _ body,g.2.2⟩
   case jmp j _ _ _ =>
@@ -2800,7 +2804,7 @@ private theorem goodTransition (addr : p.usesAddrObs = false) (no : p.hasExtern 
     apply goodJump tab _ _ _ (ctrl.jump _ _ hit)
     exact ⟨safe,{ctrl with current := ctrl.saved j},g.2.2⟩
   case loop =>
-    have body := (Bool.or_eq_false_iff.mp safe).2
+    have body := (Bool.or_eq_false_iff.mp (by rw [Safe, Prog.uses] at safe; exact safe)).2
     refine goodJump tab ?_ _ _ ?_
     · exact ⟨safe,{ctrl with current := by intro _ eq; cases eq; exact body},g.2.2⟩
     · exact body

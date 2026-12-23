@@ -160,19 +160,19 @@ globs = ["LambekKexp.+"]
 [[require]]
 name = "x86"
 git = "https://github.com/lambek-lang/x86-model.git"
-rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+rev = "f275b2082517ca3d8681abd38ab2d65691684130"
 subDir = "x86/lean"
 
 [[require]]
 name = "x86-user"
 git = "https://github.com/lambek-lang/x86-model.git"
-rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+rev = "f275b2082517ca3d8681abd38ab2d65691684130"
 subDir = "x86-user/lean"
 
 [[require]]
 name = "x86-demo"
 git = "https://github.com/lambek-lang/x86-model.git"
-rev = "34aa4546b6ba7c3f92f6b02b3b2e897fc2719a5c"
+rev = "f275b2082517ca3d8681abd38ab2d65691684130"
 subDir = "x86-demo"
 
 [[lean_lib]]

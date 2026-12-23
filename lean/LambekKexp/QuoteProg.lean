@@ -998,6 +998,7 @@ private def emitExpr (depth : Nat) : Lean.Expr → Emit UInt32
     intern (·.addExpr (.letE 0 t v b nonDep))
   | .lit (.natVal n) => intern (·.addLitNat n)
   | .lit (.strVal _) => throw "string literal in certificate target"
+  | .lit (.byteArrayVal _) => throw "byte array literal in certificate target"
   | .mdata .. => throw "metadata in certificate target"
   | .proj n i obj => do
     let some arity := projectionArities.lookup n | throw s!"unknown projection type {n}"

@@ -95,7 +95,10 @@ def audit(work, bundle_kernel):
     prefix = Path(run("lean", "--print-prefix").strip())
     paths = os.pathsep.join(map(str, (work, ROOT / ".lake/build/lib/lean", prefix / "lib/lean")))
     os.environ["LEAN_PATH"] = paths
-    kernel = [NATIVE_KERNEL, "--threads", "8", "--policy", "constructive", "--olean-path", paths]
+    # Lean 4.38 defines WellFounded.fixF via Classical.choice (Acc has no large elim),
+    # so LambekSpec's sparse matchers / Nat.land require standard Lean axioms (std).
+    kernel = [NATIVE_KERNEL, "--threads", "8", "--policy", "std", "--olean-path", paths]
+    constructive_kernel = [NATIVE_KERNEL, "--threads", "8", "--policy", "constructive", "--olean-path", paths]
     for module in ("ForestChaseElab", CERT):
         run("lean", "-DwarningAsError=true", "-R", EXAMPLE,
             "-o", work / f"{module}.olean", EXAMPLE / f"{module}.lean", timeout=900)
@@ -104,11 +107,15 @@ def audit(work, bundle_kernel):
     bad = work / "BadClassical.lean"
     bad.write_text("noncomputable def bad (h : Nonempty Nat) : Nat := Classical.choice h\n")
     run("lean", "-R", work, "-o", bad.with_suffix(".olean"), bad)
-    run(*kernel, bad.stem, code=1)
-    print(f"PASS  {CERT} under constructive with native kernel ({result.split()[1]} declarations), "
-          "Classical.choice rejected", flush=True)
+    run(*constructive_kernel, bad.stem, code=1)
+    bad_ax = work / "BadAxiom.lean"
+    bad_ax.write_text("axiom badAx : Prop\ntheorem bad : badAx := by exact badAx\n")
+    run("lean", "-R", work, "-o", bad_ax.with_suffix(".olean"), bad_ax)
+    run(*kernel, bad_ax.stem, code=1)
+    print(f"PASS  {CERT} under std with native kernel ({result.split()[1]} declarations), "
+          "Classical.choice rejected under constructive, custom axiom rejected under std", flush=True)
     print(f"Per-bundle kernel: {bundle_kernel.name}", flush=True)
-    return ["--kernel-bin", bundle_kernel, "--cert-policy", "constructive",
+    return ["--kernel-bin", bundle_kernel, "--cert-policy", "std",
             "--kernel-threads", "4", "--olean-path", paths]
 
 

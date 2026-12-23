@@ -12,7 +12,7 @@ variable {sp target ptr base len : U64} {Q : Post} {y : V}
 /-- The mask check is exactly the power-of-two predicate, including
 the explicit rejection of zero. -/
 theorem validAlign (d : U64) :
-    (d ≠ 0#64 ∧ (d + -1#64) &&& d = 0#64) ↔ d.toNat.isPowerOfTwo := by
+    (d ≠ 0#64 ∧ (d + -1#64) &&& d = 0#64) ↔ d.toNat.IsPowerOfTwo := by
   rw [← Nat.ne_zero_and_sub_one_eq_zero_iff_isPowerOfTwo, BitVec.and_comm,
     ← BitVec.sub_eq_add_neg]
   simp only [ne_eq, ← BitVec.toNat_inj, BitVec.toNat_and, Bits.toNat, BitVec.toNat_ofNat]
@@ -24,7 +24,7 @@ theorem validAlign (d : U64) :
     rw [BitVec.toNat_sub_of_not_usubOverflow (by simp [BitVec.usubOverflow]; omega)]
     exact ⟨nz, eq⟩
 
-theorem roundDown (x d : U64) (power : d.toNat.isPowerOfTwo) :
+theorem roundDown (x d : U64) (power : d.toNat.IsPowerOfTwo) :
     (x &&& -d).toNat + x.toNat % d.toNat = x.toNat := by
   have pos := Nat.pos_of_isPowerOfTwo power
   have low : (x &&& (d - 1#64)).toNat = x.toNat % d.toNat := by
@@ -50,7 +50,7 @@ theorem roundDown (x d : U64) (power : d.toNat.isPowerOfTwo) :
 def payload (base align : U64) : U64 := (base + align + 15#64) &&& -align
 
 theorem payload_bounds {size align : U64} (fresh : Fresh v y base len)
-    (power : align.toNat.isPowerOfTwo) (length : len.toNat = size.toNat + 16 + align.toNat) :
+    (power : align.toNat.IsPowerOfTwo) (length : len.toNat = size.toNat + 16 + align.toNat) :
     let p := payload base align
     base.toNat + 16 ≤ p.toNat ∧ p.toNat + size.toNat ≤ base.toNat + len.toNat ∧
     p.toNat % align.toNat = 0 ∧ p.toNat % 8 = 0 ∧ base.toNat + len.toNat ≤ 2 ^ 47 := by

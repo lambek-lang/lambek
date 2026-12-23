@@ -391,6 +391,7 @@ private theorem readScalar {c : Char} {n : Nat} {xs : Bytes}
 private theorem readChar (c : Char) (bs : Bytes) (acc : List Char) :
     utf8 (String.utf8EncodeChar c ++ bs) acc = utf8 bs (c :: acc) := by
   have enc := String.utf8EncodeChar.eq_1 c
+  dsimp only at enc
   split at enc
   · rename_i h
     have hc : Char.ofUInt8 (UInt8.ofNat c.val.toNat) = c := by
@@ -430,7 +431,7 @@ private theorem readChar (c : Char) (bs : Bytes) (acc : List Char) :
           Nat.add_mul_mod_self_right, Nat.mod_mod, Nat.mod_eq_of_lt small, join4096]
       · have small : c.val.toNat / 262144 < 8 := by
           apply (Nat.div_lt_iff_lt_mul (by decide)).mpr
-          cases c.valid with
+          cases c.isValidChar_val with
           | inl h => exact Nat.lt_trans h (by decide)
           | inr h => exact Nat.lt_trans h.2 (by decide)
         have hi := Nat.add_lt_add_right (Nat.mod_lt (c.val.toNat / 262144) (by decide : 0 < 8)) 240
@@ -457,7 +458,6 @@ private theorem utf8Raw (s : String) : utf8 (raw s) [] = .ok s := by
   obtain ⟨bytes, ⟨cs, rfl⟩⟩ := s
   unfold raw
   dsimp only [List.utf8Encode]
-  rw [List.toList_data_toByteArray]
   exact readChars cs []
 
 private instance stringOK : Law k string := by

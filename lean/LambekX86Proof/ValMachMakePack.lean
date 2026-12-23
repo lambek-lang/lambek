@@ -81,6 +81,7 @@ theorem Current.make {k ps pv w tok zs cs}
   have live := trace.physicalArgs args (packArgs legal ty)
   rw [pc,checkExpr] at chk
   case x_1 => intros; rename_i impossible; cases impossible
+  case x_2 => intros; rename_i impossible; cases impossible
   obtain ⟨⟨t,v⟩,select,next⟩ := option_bind_some chk
   cases select
   have go := step

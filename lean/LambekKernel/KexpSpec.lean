@@ -39,7 +39,7 @@ def levelRecSize := 16
 def exprRecSize := 24
 def declRecSize := 32
 def ctorWords := 2
-def inductTypeWords := 4
+def inductTypeWords := 5
 
 structure SectionOffsets where
   bytePool : Nat
@@ -114,7 +114,7 @@ end BinderTag
 -- metaB. For a definition metaA packs hint | (safety << 8), metaB is height.
 -- Otherwise metaA is the untrusted-code bit where applicable. An inductive
 -- replaces type/value/metaB with parameter count, type offset and type count.
--- Type entries are [name, type, ctor offset, ctor count], ctors [name, type].
+-- Type entries are [name, type, ctor offset, ctor count, flags], ctors [name, type].
 namespace DeclKind
 def ax : UInt32 := 0
 def defn : UInt32 := 1
@@ -123,6 +123,17 @@ def opaqueDecl : UInt32 := 3
 def quot : UInt32 := 4
 def induct : UInt32 := 5
 end DeclKind
+
+namespace InductFlags
+def isRec : UInt32 := 1
+def isReflexive : UInt32 := 2
+def isNested : UInt32 := 4
+def isImpredicative : UInt32 := 8
+def isK : UInt32 := 16
+def hasProjections : UInt32 := 32
+def hasEta : UInt32 := 64
+def hasLargeElim : UInt32 := 128
+end InductFlags
 
 def hintOpaque : UInt32 := 0
 def hintAbbrev : UInt32 := 1

@@ -54,7 +54,7 @@ theorem WrapperPlan.bounds (plan : WrapperPlan fn fr)
   obtain ⟨pad,room⟩ := plan.area pos
   obtain ⟨bytes,power,mult⟩ := checkedAlignment (r.context f hit)
   change f.native.frame.bytes % 16 = 0 at bytes
-  change f.native.frame.align.isPowerOfTwo at power
+  change f.native.frame.align.IsPowerOfTwo at power
   change 16 ∣ f.native.frame.align at mult
   rw [spec] at bytes power mult
   have small := (checkFlatX86_page r.valid r.layout hit).2
