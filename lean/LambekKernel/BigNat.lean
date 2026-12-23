@@ -2,19 +2,20 @@ import LambekStd.LinVec
 import LambekStd.RoBytes
 import LambekStd.BitOps
 
-/-! Canonical unsigned literals. A handle lives until the worker clears its arena.
-All calls thread ownership, including reads. A failing allocation or size check
-consumes the slab, so callers can propagate failure without leaking it. -/
+/-! Canonical unsigned literals in 64-bit limbs. A handle lives until the worker
+clears its arena. All calls thread ownership, including reads. A failing
+allocation or size check consumes the slab, so callers can propagate failure
+without leaking it. -/
 namespace LambekKernel
 open LambekStd
 
 abbrev BigNatVal := UInt64
 
 structure NatArena where
-  limbs : LinU32Vec
+  limbs : LinU64Vec
 
 def NatArena.alloc (cap : UInt64) : Option NatArena :=
-  match LinU32Vec.alloc cap with
+  match LinU64Vec.alloc cap with
   | none => none
   | some v => some ⟨v⟩
 
@@ -29,49 +30,50 @@ theorem pred64_lt {n : UInt64} (h : n ≠ 0) : (n - 1).toNat < n.toNat := by
 
 abbrev Result := Option (NatArena × BigNatVal)
 def maxNatBytes : UInt64 := 134217728
+def maxLimbs : UInt64 := maxNatBytes / 8
 def bigBit : UInt64 := 0x8000000000000000
 
--- Bits 0..30 address the first limb. Bits 31..62 count significant limbs.
-def offset (x : BigNatVal) : UInt64 := x &&& 0x7fffffff
+-- Bits 0..30 address the first 64-bit limb. Bits 31..62 count significant limbs.
+@[always_inline] def offset (x : BigNatVal) : UInt64 := x &&& 0x7fffffff
 
-def size (x : BigNatVal) : UInt64 :=
+@[always_inline] def size (x : BigNatVal) : UInt64 :=
   if x < bigBit then
-    if x == 0 then 0 else if x < 0x100000000 then 1 else 2
+    if x == 0 then 0 else 1
   else (x >>> 31).toUInt32.toUInt64
 
-def reserve (v : LinU32Vec) (n : UInt64) : Option LinU32Vec :=
+def reserve (v : LinU64Vec) (n : UInt64) : Option LinU64Vec :=
   if v.len + n > 0x80000000 then v.freeThen none else v.reserve n
 
-@[always_inline] def digit (v : LinU32Vec) (x i : UInt64) : UInt64 :=
+@[always_inline] def digit (v : LinU64Vec) (x i : UInt64) : UInt64 :=
   if x < bigBit then
-    if i == 0 then x.toUInt32.toUInt64 else if i == 1 then x >>> 32 else 0
-  else if i < size x then (v.get (offset x + i)).toUInt64 else 0
+    if i == 0 then x else 0
+  else if i < size x then v.get (offset x + i) else 0
 
-@[always_inline] def bitLength (v : LinU32Vec) (x : BigNatVal) : UInt64 :=
+@[always_inline] def bitLength (v : LinU64Vec) (x : BigNatVal) : UInt64 :=
   if x < bigBit then 64 - BitOps.clz64 x
-  else size x * 32 - (BitOps.clz32 (v.get (offset x + size x - 1))).toUInt64
+  else size x * 64 - BitOps.clz64 (v.get (offset x + size x - 1))
 
 -- The pinned 64-bit Lean runtime charges one word even for a scalar.
-def storageBytes (x : BigNatVal) : UInt64 :=
-  if x < bigBit then 8 else ((size x + 1) / 2) * 8
+@[always_inline] def storageBytes (x : BigNatVal) : UInt64 :=
+  if x < bigBit then 8 else size x * 8
 
 def fromU64 (a : NatArena) (x : UInt64) : Result :=
   if x < bigBit then some (a, x)
   else
     let v := a.limbs
     let start := v.len
-    match reserve v 2 with
+    match reserve v 1 with
     | none => none
     | some w =>
-      some (⟨(w.push x.toUInt32).push (x >>> 32).toUInt32⟩, bigBit ||| ((2 : UInt64) <<< 31) ||| start)
+      some (⟨w.push x⟩, bigBit ||| ((1 : UInt64) <<< 31) ||| start)
 
 def toU64? (a : NatArena) (x : BigNatVal) : NatArena × Option UInt64 :=
   let v := a.limbs
-  let r := if x < bigBit then some x else if size x > 2 then none
-           else some (digit v x 0 ||| (digit v x 1 <<< 32))
+  let r := if x < bigBit then some x else if size x > 1 then none
+           else some (v.get (offset x))
   (⟨v⟩, r)
 
-def trim (v : LinU32Vec) (start n : UInt64) : LinU32Vec × UInt64 :=
+def trim (v : LinU64Vec) (start n : UInt64) : LinU64Vec × UInt64 :=
   if _h : n = 0 then (v, 0)
   else if v.get (start + n - 1) == 0 then trim v start (n - 1)
   else (v, n)
@@ -79,16 +81,16 @@ termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 /-- Publish a normalized slice and release scratch space above it. -/
-def finish (v : LinU32Vec) (start n : UInt64) : Result :=
+def finish (v : LinU64Vec) (start n : UInt64) : Result :=
   let (v, k) := trim v start n
-  if k > maxNatBytes / 4 then v.freeThen none
+  if k > maxLimbs then v.freeThen none
+  else if k == 0 then some (⟨v.truncate start⟩, 0)
+  else if k == 1 then
+    let x := v.get start
+    if x < bigBit then some (⟨v.truncate start⟩, x)
+    else some (⟨v.truncate (start + 1)⟩, bigBit ||| ((1 : UInt64) <<< 31) ||| start)
   else
-    let v := v.truncate (start + k)
-    if k ≤ 2 then
-      let x := (v.get start).toUInt64 ||| ((v.get (start + 1)).toUInt64 <<< 32)
-      if x < bigBit then some (⟨v.truncate start⟩, x)
-      else some (⟨v⟩, bigBit ||| (k <<< 31) ||| start)
-    else some (⟨v⟩, bigBit ||| (k <<< 31) ||| start)
+    some (⟨v.truncate (start + k)⟩, bigBit ||| (k <<< 31) ||| start)
 
 def trimBytes (src : RoBytes) (off n : UInt64) : UInt64 :=
   if _h : n = 0 then 0
@@ -102,9 +104,9 @@ def readTail (src : RoBytes) (off n acc : UInt64) : UInt64 :=
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def readWords (v : LinU32Vec) (src : RoBytes) (off n : UInt64) : LinU32Vec :=
+def readWords (v : LinU64Vec) (src : RoBytes) (off n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
-  else readWords (v.push (src.readU32LE off)) src (off + 4) (n - 1)
+  else readWords (v.push (src.readU64LE off)) src (off + 8) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -117,15 +119,16 @@ def fromLeRoBytes (a : NatArena) (src : RoBytes) (off len : UInt64) : Result :=
     else
       let v := a.limbs
       let start := v.len
-      let k := (n + 3) / 4
+      let k := (n + 7) / 8
       match reserve v k with
       | none => none
       | some w =>
-        let w := readWords w src off (k - 1)
-        let tail := readTail src (off + (k - 1) * 4) (n - (k - 1) * 4) 0
-        finish (w.push tail.toUInt32) start k
+        let full := k - 1
+        let w := readWords w src off full
+        let tail := readTail src (off + full * 8) (n - full * 8) 0
+        finish (w.push tail) start k
 
-def cmpLoop (v : LinU32Vec) (x y n : UInt64) : LinU32Vec × Ordering :=
+def cmpLoop (v : LinU64Vec) (x y n : UInt64) : LinU64Vec × Ordering :=
   if _h : n = 0 then (v, .eq)
   else
     let p := digit v x (n - 1)
@@ -153,7 +156,7 @@ def natBle (a : NatArena) (x y : BigNatVal) : NatArena × Bool :=
   let (a, c) := natCmp a x y
   (a, match c with | .gt => false | _ => true)
 
-def hashLoop (v : LinU32Vec) (x n acc : UInt64) : NatArena × UInt64 :=
+def hashLoop (v : LinU64Vec) (x n acc : UInt64) : NatArena × UInt64 :=
   if _h : n = 0 then (⟨v⟩, acc)
   else hashLoop v x (n - 1) ((acc ^^^ digit v x (n - 1)) * 0x100000001b3)
 termination_by n.toNat
@@ -165,7 +168,7 @@ def natHash (a : NatArena) (x : BigNatVal) : NatArena × UInt64 :=
 
 def low64 (a : NatArena) (x : BigNatVal) : NatArena × UInt64 :=
   let v := a.limbs
-  let r := if x < bigBit then x else digit v x 0 ||| (digit v x 1 <<< 32)
+  let r := if x < bigBit then x else v.get (offset x)
   (⟨v⟩, r)
 
 def eqU64LeRoBytes (u : UInt64) (src : RoBytes) (off len : UInt64) : Bool :=
@@ -186,11 +189,11 @@ def eqRoBytes (src : RoBytes) (off1 len1 off2 len2 : UInt64) : Bool :=
     let n2 := trimBytes src off2 len2
     n1 == n2 && (off1 == off2 || eqRoBytesLoop src off1 off2 n1)
 
-def eqWordsLoop (v : LinU32Vec) (x : BigNatVal) (src : RoBytes) (off i n : UInt64) :
-    LinU32Vec × Bool :=
+def eqWordsLoop (v : LinU64Vec) (x : BigNatVal) (src : RoBytes) (off i n : UInt64) :
+    LinU64Vec × Bool :=
   if _h : n = 0 then (v, true)
-  else if digit v x i != (src.readU32LE off).toUInt64 then (v, false)
-  else eqWordsLoop v x src (off + 4) (i + 1) (n - 1)
+  else if digit v x i != src.readU64LE off then (v, false)
+  else eqWordsLoop v x src (off + 8) (i + 1) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -207,8 +210,8 @@ def eqLeRoBytes (a : NatArena) (x : BigNatVal) (src : RoBytes) (off len : UInt64
       if n != blen then (⟨v⟩, false)
       else
         let topIdx := sx - 1
-        let tailLen := n - topIdx * 4
-        if digit v x topIdx != readTail src (off + topIdx * 4) tailLen 0 then (⟨v⟩, false)
+        let tailLen := n - topIdx * 8
+        if digit v x topIdx != readTail src (off + topIdx * 8) tailLen 0 then (⟨v⟩, false)
         else
           let (v, ok) := eqWordsLoop v x src off 0 topIdx
           (⟨v⟩, ok)
@@ -220,25 +223,37 @@ def eqU64 (a : NatArena) (x : BigNatVal) (u : UInt64) : NatArena × Bool :=
 inductive Op where
   | add | sub | land | lor | xor
 
-def zipLoop (v : LinU32Vec) (op : Op) (x y i n carry : UInt64) : LinU32Vec :=
+def zipLoop (v : LinU64Vec) (op : Op) (x y i n carry : UInt64) : LinU64Vec :=
   if _h : n = 0 then
-    if carry == 0 then v else v.push carry.toUInt32
+    if carry == 0 then v else v.push carry
   else
     let p := digit v x i
     let q := digit v y i
-    -- A negative difference sign-extends through the high half.
-    let z : UInt64 := match op with
-      | .add => p + q + carry
-      | .sub => p - q - carry
-      | .land => p &&& q
-      | .lor => p ||| q
-      | .xor => p ^^^ q
-    zipLoop (v.push z.toUInt32) op x y (i + 1) (n - 1) ((z >>> 32) &&& 1)
+    match op with
+    | .add =>
+      let s1 := p + q
+      let c1 : UInt64 := if s1 < p then 1 else 0
+      let s2 := s1 + carry
+      let c2 : UInt64 := if s2 < s1 then 1 else 0
+      zipLoop (v.push s2) op x y (i + 1) (n - 1) (c1 + c2)
+    | .sub =>
+      let d1 := p - q
+      let b1 : UInt64 := if p < q then 1 else 0
+      let d2 := d1 - carry
+      let b2 : UInt64 := if d1 < carry then 1 else 0
+      zipLoop (v.push d2) op x y (i + 1) (n - 1) (b1 + b2)
+    | .land => zipLoop (v.push (p &&& q)) op x y (i + 1) (n - 1) 0
+    | .lor => zipLoop (v.push (p ||| q)) op x y (i + 1) (n - 1) 0
+    | .xor => zipLoop (v.push (p ^^^ q)) op x y (i + 1) (n - 1) 0
 termination_by n.toNat
-decreasing_by exact pred64_lt (by assumption)
+decreasing_by all_goals exact pred64_lt (by assumption)
 
 def zip (a : NatArena) (op : Op) (x y : BigNatVal) : Result :=
-  let n := if size x > size y then size x else size y
+  let sx := size x
+  let sy := size y
+  let n := match op with
+    | .land => if sx < sy then sx else sy
+    | _ => if sx > sy then sx else sy
   let v := a.limbs
   let start := v.len
   match reserve v (n + 1) with
@@ -261,7 +276,17 @@ def natSub (a : NatArena) (x y : BigNatVal) : Result :=
     if le then some (a, 0) else zip a .sub x y
 
 def natLand (a : NatArena) (x y : BigNatVal) : Result :=
-  if x < bigBit && y < bigBit then some (a, x &&& y) else zip a .land x y
+  if x == 0 || y == 0 then some (a, 0)
+  else if x < bigBit && y < bigBit then some (a, x &&& y)
+  else if x < bigBit then
+    let v := a.limbs
+    let r := x &&& v.get (offset y)
+    some (⟨v⟩, r)
+  else if y < bigBit then
+    let v := a.limbs
+    let r := v.get (offset x) &&& y
+    some (⟨v⟩, r)
+  else zip a .land x y
 
 def natLor (a : NatArena) (x y : BigNatVal) : Result :=
   if x < bigBit && y < bigBit then some (a, x ||| y) else zip a .lor x y
@@ -269,28 +294,40 @@ def natLor (a : NatArena) (x y : BigNatVal) : Result :=
 def natXor (a : NatArena) (x y : BigNatVal) : Result :=
   if x < bigBit && y < bigBit then some (a, x ^^^ y) else zip a .xor x y
 
-def zeros (v : LinU32Vec) (n : UInt64) : LinU32Vec :=
+def zeros (v : LinU64Vec) (n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v else zeros (v.push 0) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
--- For radix B, (B-1)^2 + (B-1) + (B-1) = B^2-1 fits exactly.
-def mulRow (v : LinU32Vec) (atIdx p y j n carry : UInt64) : LinU32Vec :=
-  if _h : n = 0 then v.set atIdx carry.toUInt32
+-- Exact 64-bit limb law: (B-1)^2 + (B-1) + (B-1) = B^2 - 1 for B = 2^64.
+def mulRow (v : LinU64Vec) (atIdx p y j n carry : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v.set atIdx carry
   else
-    let z := p * digit v y j + (v.get atIdx).toUInt64 + carry
-    mulRow (v.set atIdx z.toUInt32) (atIdx + 1) p y (j + 1) (n - 1) (z >>> 32)
+    let q := digit v y j
+    if q == 0 && carry == 0 then
+      mulRow v (atIdx + 1) p y (j + 1) (n - 1) 0
+    else
+      let lo := p * q
+      let hi := BitOps.umulhi64 p q
+      let acc := v.get atIdx
+      let s1 := lo + acc
+      let c1 : UInt64 := if s1 < lo then 1 else 0
+      let s2 := s1 + carry
+      let c2 : UInt64 := if s2 < s1 then 1 else 0
+      mulRow (v.set atIdx s2) (atIdx + 1) p y (j + 1) (n - 1) (hi + c1 + c2)
 termination_by n.toNat
-decreasing_by exact pred64_lt (by assumption)
+decreasing_by all_goals exact pred64_lt (by assumption)
 
-def mulRows (v : LinU32Vec) (start x y i n : UInt64) : LinU32Vec :=
+def mulRows (v : LinU64Vec) (start x y i n sy : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else
     let p := digit v x i
-    let v := mulRow v (start + i) p y 0 (size y) 0
-    mulRows v start x y (i + 1) (n - 1)
+    if p == 0 then mulRows v start x y (i + 1) (n - 1) sy
+    else
+      let v := mulRow v (start + i) p y 0 sy 0
+      mulRows v start x y (i + 1) (n - 1) sy
 termination_by n.toNat
-decreasing_by exact pred64_lt (by assumption)
+decreasing_by all_goals exact pred64_lt (by assumption)
 
 def natMul (a : NatArena) (x y : BigNatVal) : Result :=
   if x == 0 || y == 0 then some (a, 0)
@@ -298,29 +335,33 @@ def natMul (a : NatArena) (x y : BigNatVal) : Result :=
   else if y == 1 then some (a, x)
   else if x < bigBit && y < bigBit && BitOps.umulhi64 x y == 0 then fromU64 a (x * y)
   else
-    let n := size x + size y
+    let (ox, oy) := if size x <= size y then (x, y) else (y, x)
+    let sx := size ox
+    let sy := size oy
+    let n := sx + sy
     let v := a.limbs
     let start := v.len
-    if n > maxNatBytes / 4 + 1 then v.freeThen none
+    if n > maxLimbs + 1 then v.freeThen none
     else match reserve v n with
     | none => none
-    | some w => finish (mulRows (zeros w n) start x y 0 (size x)) start n
+    | some w => finish (mulRows (zeros w n) start ox oy 0 sx sy) start n
 
 -- For left shifts, wrapping subtraction maps positions below the first
 -- occupied limb to indices outside the input. digit zero-extends there.
-@[always_inline] def shifted (v : LinU32Vec) (x i bits : UInt64) : UInt64 :=
-  ((digit v x i <<< bits) ||| (digit v x (i - 1) >>> (32 - bits))).toUInt32.toUInt64
+@[always_inline] def shifted (v : LinU64Vec) (x i bits : UInt64) : UInt64 :=
+  if bits == 0 then digit v x i
+  else (digit v x i <<< bits) ||| (digit v x (i - 1) >>> (64 - bits))
 
-def shiftLoop (v : LinU32Vec) (x i bits n : UInt64) : LinU32Vec :=
+def shiftLoop (v : LinU64Vec) (x i bits n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else
     let z := shifted v x i bits
-    shiftLoop (v.push z.toUInt32) x (i + 1) bits (n - 1)
+    shiftLoop (v.push z) x (i + 1) bits (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def shiftWords (v : LinU32Vec) (x i bits len : UInt64) : Result :=
-  let n := (len + 31) / 32
+def shiftWords (v : LinU64Vec) (x i bits len : UInt64) : Result :=
+  let n := (len + 63) / 64
   let start := v.len
   match reserve v n with
   | none => none
@@ -333,15 +374,18 @@ def natShiftLeft (a : NatArena) (x k : BigNatVal) : Result :=
     let v := a.limbs
     let len := bitLength v x + k
     if len > maxNatBytes * 8 then v.freeThen none
-    else if len < 64 then some (⟨v⟩, x <<< k)
-    else shiftWords v x (0 - k / 32) (k % 32) len
+    else if len < 63 then some (⟨v⟩, x <<< k)
+    else shiftWords v x (0 - k / 64) (k % 64) len
 
 def natShiftRight (a : NatArena) (x k : BigNatVal) : Result :=
   let v := a.limbs
   let len := bitLength v x
   if k ≥ len then some (⟨v⟩, 0)
   else if x < bigBit then some (⟨v⟩, x >>> k)
-  else shiftWords v x (k / 32 + 1) (32 - k % 32) (len - k)
+  else
+    let r := k % 64
+    if r == 0 then shiftWords v x (k / 64) 0 (len - k)
+    else shiftWords v x (k / 64 + 1) (64 - r) (len - k)
 
 def powLoop (a : NatArena) (x k acc fuel : UInt64) : Result :=
   if _h : fuel = 0 then some (a, acc)
@@ -371,56 +415,121 @@ def natPow (a : NatArena) (x k : BigNatVal) : Result :=
     if bits > maxNatBytes * 8 / k || storageBytes x > maxNatBytes / k then v.freeThen none
     else powLoop ⟨v⟩ x k 1 32
 
+/-! Exact power-of-2 divisor detection (`y = 2^k`): enables O(n) shift/mask
+division and modulo without long division. -/
+
+def allZeroLoop (v : LinU64Vec) (base n : UInt64) : LinU64Vec × Bool :=
+  if _h : n = 0 then (v, true)
+  else if v.get (base + n - 1) != 0 then (v, false)
+  else allZeroLoop v base (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def pow2Shift (v : LinU64Vec) (y : BigNatVal) : LinU64Vec × Option UInt64 :=
+  if y == 0 then (v, none)
+  else if y < bigBit then
+    if (y &&& (y - 1)) == 0 then (v, some (BitOps.ctz64 y)) else (v, none)
+  else
+    let sy := size y
+    let off := offset y
+    let top := v.get (off + sy - 1)
+    if (top &&& (top - 1)) != 0 then (v, none)
+    else
+      let (v, ok) := allZeroLoop v off (sy - 1)
+      if ok then (v, some ((sy - 1) * 64 + BitOps.ctz64 top)) else (v, none)
+
+def copyLowLoop (v : LinU64Vec) (x i n : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else copyLowLoop (v.push (digit v x i)) x (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def modPow2 (a : NatArena) (x bits : BigNatVal) : Result :=
+  if bits == 0 || x == 0 then some (a, 0)
+  else
+    let v := a.limbs
+    let len := bitLength v x
+    if len <= bits then some (⟨v⟩, x)
+    else if bits < 63 then
+      let mask := ((1 : UInt64) <<< bits) - 1
+      let r := digit v x 0 &&& mask
+      some (⟨v⟩, r)
+    else
+      let full := bits / 64
+      let rem := bits % 64
+      let need := full + (if rem == 0 then 0 else 1)
+      let start := v.len
+      match reserve v need with
+      | none => none
+      | some w =>
+        let w := copyLowLoop w x 0 full
+        let w := if rem == 0 then w else
+          let mask := ((1 : UInt64) <<< rem) - 1
+          w.push (digit w x full &&& mask)
+        finish w start need
+
 /-! Single-limb division fast path for 32-bit divisors (`y < 2^32`). -/
 
-def mod1Loop (v : LinU32Vec) (x y rem n : UInt64) : LinU32Vec × UInt64 :=
+def mod1Loop (v : LinU64Vec) (x y rem n : UInt64) : LinU64Vec × UInt64 :=
   if _h : n = 0 then (v, rem)
   else
-    let cur := (rem <<< 32) ||| digit v x (n - 1)
-    mod1Loop v x y (cur % y) (n - 1)
+    let d := digit v x (n - 1)
+    let curHi := (rem <<< 32) ||| (d >>> 32)
+    let rem1 := curHi % y
+    let curLo := (rem1 <<< 32) ||| (d &&& 0xffffffff)
+    mod1Loop v x y (curLo % y) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def div1Loop (v : LinU32Vec) (q x y rem n : UInt64) : LinU32Vec :=
+def div1Loop (v : LinU64Vec) (q x y rem n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else
-    let cur := (rem <<< 32) ||| digit v x (n - 1)
-    div1Loop (v.set (q + n - 1) (cur / y).toUInt32) q x y (cur % y) (n - 1)
+    let d := digit v x (n - 1)
+    let curHi := (rem <<< 32) ||| (d >>> 32)
+    let qHi := curHi / y
+    let rem1 := curHi % y
+    let curLo := (rem1 <<< 32) ||| (d &&& 0xffffffff)
+    let qLo := curLo / y
+    let word := (qHi <<< 32) ||| qLo
+    div1Loop (v.set (q + n - 1) word) q x y (curLo % y) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-/-! Binary long division. The remainder starts as a writable copy of x.
-Before bit k it is strictly below y << (k+1), so only size y + 1 limbs
-above the shift can be significant. There is no per-bit allocation. -/
+/-! Binary long division in 64-bit limbs. -/
 
-def geShift (v : LinU32Vec) (r y bits n : UInt64) : LinU32Vec × Bool :=
+def geShift (v : LinU64Vec) (r y bits n : UInt64) : LinU64Vec × Bool :=
   if _h : n = 0 then (v, true)
   else
-    let p := (v.get (r + n - 1)).toUInt64
+    let p := v.get (r + n - 1)
     let q := shifted v y (n - 1) bits
     if p == q then geShift v r y bits (n - 1) else (v, decide (p > q))
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def subShift (v : LinU32Vec) (r y bits i n borrow : UInt64) : LinU32Vec :=
+def subShift (v : LinU64Vec) (r y bits i n borrow : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else
-    let z := (v.get (r + i)).toUInt64 - shifted v y i bits - borrow
-    subShift (v.set (r + i) z.toUInt32) r y bits (i + 1) (n - 1) (z >>> 63)
+    let p := v.get (r + i)
+    let q := shifted v y i bits
+    let d1 := p - q
+    let b1 : UInt64 := if p < q then 1 else 0
+    let d2 := d1 - borrow
+    let b2 : UInt64 := if d1 < borrow then 1 else 0
+    subShift (v.set (r + i) d2) r y bits (i + 1) (n - 1) (b1 + b2)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def divLoop (v : LinU32Vec) (q r y n : UInt64) : LinU32Vec :=
+def divLoop (v : LinU64Vec) (q r y n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else
-    let i := (n - 1) / 32
-    let bits := (n - 1) % 32
+    let i := (n - 1) / 64
+    let bits := (n - 1) % 64
     let (v, ge) := geShift v (r + i) y bits (size y + 1)
     if ge then
       let w := subShift v (r + i) y bits 0 (size y + 1) 0
       if q == r then divLoop w q r y (n - 1)
       else
-        let word := w.get (q + i) ||| (1 <<< bits.toUInt32)
+        let word := w.get (q + i) ||| ((1 : UInt64) <<< bits)
         divLoop (w.set (q + i) word) q r y (n - 1)
     else divLoop v q r y (n - 1)
 termination_by n.toNat
@@ -435,40 +544,44 @@ def divMod (a : NatArena) (x y : BigNatVal) (quot : Bool) : Result :=
     if le then
       let (a, eq) := natEq a x y
       if eq then some (a, if quot then 1 else 0) else some (a, if quot then 0 else x)
-    else if y < 0x100000000 then
-      let v := a.limbs
-      let sx := size x
-      if !quot then
-        let (v, rem) := mod1Loop v x y 0 sx
-        some (⟨v⟩, rem)
-      else
-        let q := v.len
-        match reserve v sx with
-        | none => none
-        | some w => finish (div1Loop (zeros w sx) q x y 0 sx) q sx
     else
-      let v := a.limbs
-      let n := bitLength v x - bitLength v y + 1
-      let q := v.len
-      let m := if quot then (n + 31) / 32 else 0
-      match reserve v (m + size x) with
-      | none => none
-      | some w =>
-        let w := shiftLoop (zeros w m) x 0 0 (size x)
-        finish (divLoop w q (q + m) y n) q (if quot then m else size x)
+      let (v, p2) := pow2Shift a.limbs y
+      match p2 with
+      | some k =>
+        if quot then natShiftRight ⟨v⟩ x k else modPow2 ⟨v⟩ x k
+      | none =>
+        if y < 0x100000000 then
+          let sx := size x
+          if !quot then
+            let (v, rem) := mod1Loop v x y 0 sx
+            some (⟨v⟩, rem)
+          else
+            let q := v.len
+            match reserve v sx with
+            | none => none
+            | some w => finish (div1Loop (zeros w sx) q x y 0 sx) q sx
+        else
+          let n := bitLength v x - bitLength v y + 1
+          let q := v.len
+          let m := if quot then (n + 63) / 64 else 0
+          match reserve v (m + size x) with
+          | none => none
+          | some w =>
+            let w := shiftLoop (zeros w m) x 0 0 (size x)
+            finish (divLoop w q (q + m) y n) q (if quot then m else size x)
 
 def natDiv (a : NatArena) (x y : BigNatVal) : Result := divMod a x y true
 def natMod (a : NatArena) (x y : BigNatVal) : Result := divMod a x y false
 
 -- Slide live Euclidean operands down over discarded remainders. Sources
 -- are in allocation order and always above or at their destinations.
-def slide (v : LinU32Vec) (dst src n : UInt64) : LinU32Vec :=
+def slide (v : LinU64Vec) (dst src n : UInt64) : LinU64Vec :=
   if _h : n = 0 then v
   else slide (v.set dst (v.get src)) (dst + 1) (src + 1) (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def moveTo (v : LinU32Vec) (mark x : UInt64) : LinU32Vec × UInt64 × UInt64 :=
+def moveTo (v : LinU64Vec) (mark x : UInt64) : LinU64Vec × UInt64 × UInt64 :=
   if x < bigBit || offset x < mark then (v, x, mark)
   else
     let w := slide v mark (offset x) (size x)

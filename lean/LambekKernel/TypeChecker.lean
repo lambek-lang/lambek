@@ -88,7 +88,7 @@ def reset (s : TcState) : TcState :=
     match Arena.shrinkU64 l.words 16384 (2 * 4096) with
     | none => a.freeThen (n.limbs.freeThen ⟨.exhausted, 0, 0, mask⟩)
     | some words =>
-      match Arena.shrinkU32 n.limbs 16384 2048 with
+      match Arena.shrinkU64 n.limbs 8192 1024 with
       | none => a.freeThen (words.freeThen ⟨.exhausted, 0, 0, mask⟩)
       | some limbs => ⟨.live a ⟨words⟩ ⟨limbs⟩, 0, 0, mask⟩
 

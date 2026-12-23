@@ -316,6 +316,11 @@ def pushEntry (a : LocalArena) (ty val bi : UInt32) : LocalArena × UInt32 :=
   if a.isExhausted then (a, NONE_ID) else
   ({a with fvarWalk := packWords (id + 1) a.walkGen}, id)
 
+def zerosU32 (v : LinU32Vec) (n : UInt64) : LinU32Vec :=
+  if _h : n = 0 then v else zerosU32 (v.push 0) (n - 1)
+termination_by n.toNat
+decreasing_by exact BigNat.pred64_lt (by assumption)
+
 def reserveAux (a : LocalArena) (len : UInt32) : LocalArena × UInt32 :=
   match a.storage with
   | .exhausted => (exhausted, NONE_ID)
@@ -324,7 +329,7 @@ def reserveAux (a : LocalArena) (len : UInt32) : LocalArena × UInt32 :=
     match ensureAux u len.toUInt64 with
     | none => w.freeThen (l.freeThen (slab.freeThen (exhausted, NONE_ID)))
     | some u =>
-      let u := BigNat.zeros u len.toUInt64
+      let u := zerosU32 u len.toUInt64
       ({a with storage := rejoin w u l slab}, start.toUInt32)
 
 /-- Release a scratch slice only while it is still the suffix. Nested
