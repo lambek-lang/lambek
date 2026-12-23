@@ -1398,25 +1398,31 @@ def verifyAndComputeMagicMask (view : EnvView) : Bool × UInt64 :=
   | some s => magicLoop view strict natOk boolOk baOk strOk s base total
 
 private def needsSlotHashFiltered (view : EnvView) (strict natOk boolOk baOk strOk : Bool)
-    (tried : UInt64) (slot : UInt32) : Bool :=
+    (tried : UInt64) (maxDeclIdx : UInt32) (slot : UInt32) : Bool :=
   if (tried &&& ((1 : UInt64) <<< slot.toUInt64)) != 0 then false
-  else needsSlotHash view strict natOk boolOk baOk strOk slot
+  else if !(strict || isHashMaskSlot slot natOk boolOk baOk strOk) then false
+  else
+    let id := view.readWellKnown slot
+    if id == NONE_ID then false
+    else match view.findConst id with
+      | none => false
+      | some c => c.declIdx < maxDeclIdx
 
 private def anyNeedsHashFiltered (view : EnvView) (strict natOk boolOk baOk strOk : Bool)
-    (tried : UInt64) (fuel : UInt64) : Bool :=
+    (tried : UInt64) (maxDeclIdx : UInt32) (fuel : UInt64) : Bool :=
   if fuel = 0 then false else
   let slot := WellKnown.eagerReduce + 1 - fuel.toUInt32
-  if needsSlotHashFiltered view strict natOk boolOk baOk strOk tried slot then true
-  else anyNeedsHashFiltered view strict natOk boolOk baOk strOk tried (fuel-1)
+  if needsSlotHashFiltered view strict natOk boolOk baOk strOk tried maxDeclIdx slot then true
+  else anyNeedsHashFiltered view strict natOk boolOk baOk strOk tried maxDeclIdx (fuel-1)
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 private def magicLoopInc (view : EnvView) (natOk boolOk baOk strOk : Bool)
-    (s : Session) (mask tried : UInt64) (fuel : UInt64) : UInt64 × UInt64 :=
+    (s : Session) (mask tried : UInt64) (maxDeclIdx : UInt32) (fuel : UInt64) : UInt64 × UInt64 :=
   if fuel = 0 then s.freeThen (mask, tried) else
   let slot := WellKnown.eagerReduce + 1 - fuel.toUInt32
-  if !needsSlotHashFiltered view false natOk boolOk baOk strOk tried slot then
-    magicLoopInc view natOk boolOk baOk strOk s mask tried (fuel-1)
+  if !needsSlotHashFiltered view false natOk boolOk baOk strOk tried maxDeclIdx slot then
+    magicLoopInc view natOk boolOk baOk strOk s mask tried maxDeclIdx (fuel-1)
   else
     let id := view.readWellKnown slot
     let bit := (1 : UInt64) <<< slot.toUInt64
@@ -1425,19 +1431,19 @@ private def magicLoopInc (view : EnvView) (natOk boolOk baOk strOk : Bool)
     | some (s, digOpt) =>
       match digOpt with
       | none =>
-        -- Missing dependency (e.g. an inductive/quot not yet published on this wavefront):
-        -- do NOT mark tried so a later wavefront can re-verify once its deps exist.
-        magicLoopInc view natOk boolOk baOk strOk s mask tried (fuel-1)
+        magicLoopInc view natOk boolOk baOk strOk s mask tried maxDeclIdx (fuel-1)
       | some got =>
         let ok := pinnedMatches slot got
-        magicLoopInc view natOk boolOk baOk strOk s (mask ||| bitOf slot ok) (tried ||| bit) (fuel-1)
+        magicLoopInc view natOk boolOk baOk strOk s (mask ||| bitOf slot ok) (tried ||| bit) maxDeclIdx (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
-/-- Incrementally verify newly available magic reducer slots once per session.
-Never re-hashes a slot whose transitive closure already hashed cleanly on an
-earlier wavefront. -/
-def updateMagicMask (view : EnvView) (mask tried : UInt64) : UInt64 × UInt64 :=
+/-- Incrementally verify newly available magic reducer slots with `declIdx < maxDeclIdx`
+once per session. Because Phase 1 processes declarations in increasing order, every
+transitive dependency of a constant with `declIdx < maxDeclIdx` is already published,
+so each slot is hashed at most once across the entire Phase 1 + Phase 2 run. -/
+def updateMagicMask (view : EnvView) (mask tried : UInt64) (maxDeclIdx : UInt32 := view.numDecls) :
+    UInt64 × UInt64 :=
   let natOk := validNat view
   let boolOk := validBool view
   let baOk := natOk && validByteArray view
@@ -1446,17 +1452,17 @@ def updateMagicMask (view : EnvView) (mask tried : UInt64) : UInt64 × UInt64 :=
     bitOf WellKnown.Bool boolOk ||| bitOf WellKnown.ByteArray baOk
   let mask := mask ||| base
   let total := (WellKnown.eagerReduce + 1 - WellKnown.Nat).toUInt64
-  if !anyNeedsHashFiltered view false natOk boolOk baOk strOk tried total then (mask, tried) else
+  if !anyNeedsHashFiltered view false natOk boolOk baOk strOk tried maxDeclIdx total then (mask, tried) else
   match Session.alloc view with
   | none => (mask, tried)
-  | some s => magicLoopInc view natOk boolOk baOk strOk s mask tried total
+  | some s => magicLoopInc view natOk boolOk baOk strOk s mask tried maxDeclIdx total
 
 /-- Phase 2 verification reusing already-verified magic slots from Phase 1 under
 policyAllowAll, while still running full strict pin checks under strict policies. -/
 def verifyAndUpdateMagicMask (view : EnvView) (mask tried : UInt64) : Bool × UInt64 :=
   if view.policyFlags != policyAllowAll then verifyAndComputeMagicMask view
   else
-    let (mask, _) := updateMagicMask view mask tried
+    let (mask, _) := updateMagicMask view mask tried view.numDecls
     (true, mask)
 
 /-- Structural verification of literal types only (zero SHA-256 cost),

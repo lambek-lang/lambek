@@ -1909,7 +1909,7 @@ decreasing_by all_goals exact pred64_lt (by assumption)
     (st : TcState) (quotInit : Bool) (idx snapCount : UInt32) (mask tried fuel : UInt64) :
     WaveStep :=
   let view := EnvView.ofDelta snapBuf.toRoBytes env.src.ro env.src.baseHdrs
-  let (mask, tried) := AxiomCheck.updateMagicMask view mask tried
+  let (mask, tried) := AxiomCheck.updateMagicMask view mask tried idx
   let st := {st with magicMask := mask}
   runWaveLoop view env pidx st quotInit false idx snapCount mask tried fuel
 

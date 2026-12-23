@@ -248,6 +248,58 @@ def zipLoop (v : LinU64Vec) (op : Op) (x y i n carry : UInt64) : LinU64Vec :=
 termination_by n.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
+-- Specialized branch-free inner limb loops for big-by-big arithmetic.
+def addDirectLoop (v : LinU64Vec) (ox oy sx sy i n carry : UInt64) : LinU64Vec :=
+  if _h : n = 0 then
+    if carry == 0 then v else v.push carry
+  else
+    let p := if i < sx then v.get (ox + i) else 0
+    let q := if i < sy then v.get (oy + i) else 0
+    let s1 := p + q
+    let c1 : UInt64 := if s1 < p then 1 else 0
+    let s2 := s1 + carry
+    let c2 : UInt64 := if s2 < s1 then 1 else 0
+    addDirectLoop (v.push s2) ox oy sx sy (i + 1) (n - 1) (c1 + c2)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def subDirectLoop (v : LinU64Vec) (ox oy sx sy i n borrow : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else
+    let p := if i < sx then v.get (ox + i) else 0
+    let q := if i < sy then v.get (oy + i) else 0
+    let d1 := p - q
+    let b1 : UInt64 := if p < q then 1 else 0
+    let d2 := d1 - borrow
+    let b2 : UInt64 := if d1 < borrow then 1 else 0
+    subDirectLoop (v.push d2) ox oy sx sy (i + 1) (n - 1) (b1 + b2)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def landDirectLoop (v : LinU64Vec) (ox oy i n : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else landDirectLoop (v.push (v.get (ox + i) &&& v.get (oy + i))) ox oy (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def lorDirectLoop (v : LinU64Vec) (ox oy sx sy i n : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else
+    let p := if i < sx then v.get (ox + i) else 0
+    let q := if i < sy then v.get (oy + i) else 0
+    lorDirectLoop (v.push (p ||| q)) ox oy sx sy (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def xorDirectLoop (v : LinU64Vec) (ox oy sx sy i n : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else
+    let p := if i < sx then v.get (ox + i) else 0
+    let q := if i < sy then v.get (oy + i) else 0
+    xorDirectLoop (v.push (p ^^^ q)) ox oy sx sy (i + 1) (n - 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
 def zip (a : NatArena) (op : Op) (x y : BigNatVal) : Result :=
   let sx := size x
   let sy := size y
@@ -259,7 +311,17 @@ def zip (a : NatArena) (op : Op) (x y : BigNatVal) : Result :=
   match reserve v (n + 1) with
   | none => none
   | some w =>
-    let w := zipLoop w op x y 0 n 0
+    let w :=
+      if x >= bigBit && y >= bigBit then
+        let ox := offset x
+        let oy := offset y
+        match op with
+        | .add => addDirectLoop w ox oy sx sy 0 n 0
+        | .sub => subDirectLoop w ox oy sx sy 0 n 0
+        | .land => landDirectLoop w ox oy 0 n
+        | .lor => lorDirectLoop w ox oy sx sy 0 n
+        | .xor => xorDirectLoop w ox oy sx sy 0 n
+      else zipLoop w op x y 0 n 0
     let len := w.len - start
     finish w start len
 
@@ -299,7 +361,26 @@ def zeros (v : LinU64Vec) (n : UInt64) : LinU64Vec :=
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
+-- Direct-indexed 64-bit limb multiply-accumulate: zero digit/bounds branching in inner loop.
 -- Exact 64-bit limb law: (B-1)^2 + (B-1) + (B-1) = B^2 - 1 for B = 2^64.
+def mulRowDirect (v : LinU64Vec) (atIdx p oyIdx n carry : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v.set atIdx carry
+  else
+    let q := v.get oyIdx
+    if q == 0 && carry == 0 then
+      mulRowDirect v (atIdx + 1) p (oyIdx + 1) (n - 1) 0
+    else
+      let lo := p * q
+      let hi := BitOps.umulhi64 p q
+      let acc := v.get atIdx
+      let s1 := lo + acc
+      let c1 : UInt64 := if s1 < lo then 1 else 0
+      let s2 := s1 + carry
+      let c2 : UInt64 := if s2 < s1 then 1 else 0
+      mulRowDirect (v.set atIdx s2) (atIdx + 1) p (oyIdx + 1) (n - 1) (hi + c1 + c2)
+termination_by n.toNat
+decreasing_by all_goals exact pred64_lt (by assumption)
+
 def mulRow (v : LinU64Vec) (atIdx p y j n carry : UInt64) : LinU64Vec :=
   if _h : n = 0 then v.set atIdx carry
   else
@@ -315,6 +396,25 @@ def mulRow (v : LinU64Vec) (atIdx p y j n carry : UInt64) : LinU64Vec :=
       let s2 := s1 + carry
       let c2 : UInt64 := if s2 < s1 then 1 else 0
       mulRow (v.set atIdx s2) (atIdx + 1) p y (j + 1) (n - 1) (hi + c1 + c2)
+termination_by n.toNat
+decreasing_by all_goals exact pred64_lt (by assumption)
+
+/-- Count leading zero limbs at the low end of a big limb slice (skip zero prefix in mul). -/
+def lowZeroLimbs (v : LinU64Vec) (base n acc : UInt64) : LinU64Vec × UInt64 :=
+  if _h : n = 0 then (v, acc)
+  else if v.get base != 0 then (v, acc)
+  else lowZeroLimbs v (base + 1) (n - 1) (acc + 1)
+termination_by n.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def mulRowsDirect (v : LinU64Vec) (start x oyOff sySkip syEff i n : UInt64) : LinU64Vec :=
+  if _h : n = 0 then v
+  else
+    let p := digit v x i
+    if p == 0 then mulRowsDirect v start x oyOff sySkip syEff (i + 1) (n - 1)
+    else
+      let v := mulRowDirect v (start + i + sySkip) p (oyOff + sySkip) syEff 0
+      mulRowsDirect v start x oyOff sySkip syEff (i + 1) (n - 1)
 termination_by n.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
@@ -344,7 +444,15 @@ def natMul (a : NatArena) (x y : BigNatVal) : Result :=
     if n > maxLimbs + 1 then v.freeThen none
     else match reserve v n with
     | none => none
-    | some w => finish (mulRows (zeros w n) start ox oy 0 sx sy) start n
+    | some w =>
+      let w := zeros w n
+      let w :=
+        if oy >= bigBit then
+          let oyOff := offset oy
+          let (w, skip) := lowZeroLimbs w oyOff sy 0
+          mulRowsDirect w start ox oyOff skip (sy - skip) 0 sx
+        else mulRows w start ox oy 0 sx sy
+      finish w start n
 
 -- For left shifts, wrapping subtraction maps positions below the first
 -- occupied limb to indices outside the input. digit zero-extends there.

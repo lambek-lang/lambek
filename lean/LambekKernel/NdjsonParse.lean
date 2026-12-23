@@ -1350,17 +1350,17 @@ private def parseSimpleDeclObj (r : RoBytes) (pos : UInt64) (s : State) (kind : 
     (seen name lpOff lpLen ty val hint safety height isUnsafe : UInt32) (fuel : UInt64) : StepRes :=
   -- kind: DeclKind.ax (0), defn (1), thm (2), opaqueDecl (3)
   if fuel = 0 then rejectStep s else
-  match parseScratchStr r pos s with
-  | .err c => .err c
-  | .ok p s =>
-    let (s, isName) := checkScratch s 0x656d616e 0 4 -- "name"
-    let (s, isLp) := checkScratch s 0x7261506c6576656c 0x736d61 11 -- "levelParams"
-    let (s, isTy) := checkScratch s 0x65707974 0 4 -- "type"
-    let (s, isVal) := checkScratch s 0x65756c6176 0 5 -- "value"
-    let (s, isHints) := checkScratch s 0x73746e6968 0 5 -- "hints"
-    let (s, isSafety) := checkScratch s 0x797465666173 0 6 -- "safety"
-    let (s, isUns) := checkScratch s 0x656661736e557369 0 8 -- "isUnsafe"
-    let (s, isAll) := checkScratch s 0x6c6c61 0 3 -- "all"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => .err c
+  | (.ok p s, lo, hi, klen) =>
+    let isName := keyEq lo hi klen 0x656d616e 0 4 -- "name"
+    let isLp := keyEq lo hi klen 0x7261506c6576656c 0x736d61 11 -- "levelParams"
+    let isTy := keyEq lo hi klen 0x65707974 0 4 -- "type"
+    let isVal := keyEq lo hi klen 0x65756c6176 0 5 -- "value"
+    let isHints := keyEq lo hi klen 0x73746e6968 0 5 -- "hints"
+    let isSafety := keyEq lo hi klen 0x797465666173 0 6 -- "safety"
+    let isUns := keyEq lo hi klen 0x656661736e557369 0 8 -- "isUnsafe"
+    let isAll := keyEq lo hi klen 0x6c6c61 0 3 -- "all"
     match expectByte r p 58 with
     | none => rejectStep s
     | some p =>
@@ -2515,12 +2515,32 @@ decreasing_by exact sub_lt_of_lt _h
 
 @[inline] private def parseU64Raw (r : RoBytes) (pos : UInt64) : UInt64 × UInt64 :=
   if pos >= r.len then (0, 0) else
-  let b := r.getByte pos
-  if b == 48 then
+  let b0 := r.getByte pos
+  if b0 == 48 then
     if pos + 1 < r.len && r.getByte (pos + 1) >= 48 && r.getByte (pos + 1) <= 57 then (0, 0)
     else (pos + 1, 0)
-  else if b >= 49 && b <= 57 then
-    parseU64RawLoop r (pos + 1) (b - 48).toUInt64
+  else if b0 >= 49 && b0 <= 57 then
+    let v0 := (b0 - 48).toUInt64
+    let p1 := pos + 1
+    if p1 >= r.len then (p1, v0) else
+    let b1 := r.getByte p1
+    if b1 < 48 || b1 > 57 then (p1, v0) else
+    let v1 := v0 * 10 + (b1 - 48).toUInt64
+    let p2 := p1 + 1
+    if p2 >= r.len then (p2, v1) else
+    let b2 := r.getByte p2
+    if b2 < 48 || b2 > 57 then (p2, v1) else
+    let v2 := v1 * 10 + (b2 - 48).toUInt64
+    let p3 := p2 + 1
+    if p3 >= r.len then (p3, v2) else
+    let b3 := r.getByte p3
+    if b3 < 48 || b3 > 57 then (p3, v2) else
+    let v3 := v2 * 10 + (b3 - 48).toUInt64
+    let p4 := p3 + 1
+    if p4 >= r.len then (p4, v3) else
+    let b4 := r.getByte p4
+    if b4 < 48 || b4 > 57 then (p4, v3) else
+    parseU64RawLoop r (p4 + 1) (v3 * 10 + (b4 - 48).toUInt64)
   else (0, 0)
 
 @[inline] private def parseBiRaw (r : RoBytes) (pos : UInt64) : UInt64 × UInt32 :=

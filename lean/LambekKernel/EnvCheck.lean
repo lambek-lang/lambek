@@ -79,7 +79,7 @@ decreasing_by exact pred64_lt (by assumption)
   match allocWorker total mask with
   | none => (ctr, 3)
   | some st =>
-    let chunk : UInt64 := 8
+    let chunk : UInt64 := 256
     -- At most one short final chunk and one claim past the end.
     claimChunks view st ctr total chunk (total / chunk + 2)
 
