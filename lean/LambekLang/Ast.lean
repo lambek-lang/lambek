@@ -9,6 +9,13 @@ inductive GhostTy where
 deriving BEq, Inhabited
 
 abbrev GhostParams := List (String × GhostTy)
+
+inductive Pattern where
+  | ctor (name : String) (args : List Pattern)
+  | quot (rep : Pattern)
+  | lit (value : Nat)
+deriving BEq, Inhabited
+
 inductive GhostExpr where
   | var (name : String)
   | lit (n : Nat)
@@ -25,6 +32,7 @@ inductive GhostExpr where
   | quant (universal : Bool) (x : String) (ty : GhostTy) (body : GhostExpr)
   | ite (cond yes no : GhostExpr)
   | lam (args : List String) (body : GhostExpr)
+  | cases (scrut : GhostExpr) (arms : List (Pattern × GhostExpr))
 deriving BEq, Inhabited
 
 structure Contract where
@@ -38,12 +46,6 @@ inductive Justification where
   | rw (rules : List (Bool × GhostExpr)) -- true reverses the equality
   | ext (proof : Option GhostExpr)
   | auto | decide
-deriving BEq, Inhabited
-
-inductive Pattern where
-  | ctor (name : String) (args : List Pattern)
-  | quot (rep : Pattern)
-  | lit (value : Nat)
 deriving BEq, Inhabited
 
 inductive ProofStep where
@@ -74,19 +76,28 @@ structure GhostHeader where
   typeParams : List (String × Option String)
 deriving BEq, Inhabited
 
+inductive QuotEquiv where
+  | bundle (name : String)
+  | laws (refl symm trans : String)
+deriving BEq, Inhabited
+
 inductive SpecDecl where
+  | enumDecl (header : GhostHeader) (ctors : List (String × List GhostTy))
+  | typeAlias (header : GhostHeader) (large : Bool) (body : GhostTy)
+  | quot (header : GhostHeader) (base relation : GhostTy) (equiv : QuotEquiv)
   | prop (header : GhostHeader) (params : GhostParams) (large : Bool) (body : GhostExpr)
   | func (header : GhostHeader) (params : GhostParams) (result : GhostTy) (body : GhostExpr)
-  | typeAlias (header : GhostHeader) (body : GhostTy)
-  | quot (header : GhostHeader) (base relation : GhostTy) (equiv : Option GhostExpr)
   | proof (header : GhostHeader) (params : GhostParams) (contract : Contract) (body : ProofBody)
 deriving BEq, Inhabited
 
 inductive DeadReason where
-  | auto | named (name : String)
+  | auto
+  | proof (expr : GhostExpr)
 deriving BEq, Inhabited
 
 inductive Annotation where
+  | requires (label : Option String) (prop : GhostExpr)
+  | ensures (prop : GhostExpr)
   | invariant (prop : GhostExpr)
   | decreases (measure : GhostExpr)
   | unreachable (reason : DeadReason)
@@ -98,21 +109,25 @@ structure Rail where
 deriving BEq, Inhabited
 
 inductive Ty where
-  | u64 | u32 | unit | named (name : String) | slice (region : String) | idx (owner : String)
+  | u8 | u16 | u32 | u64 | bool | unit
+  | named (name : String)
+  | slice (region : String) (elem : Ty)
+  | idx (owner : String)
 deriving BEq, Inhabited, Repr
 
 inductive Expr where
   | var (name : String)
   | lit (n : Nat)
+  | boolLit (b : Bool)
   | str (value : String)
   | call (name : String) (args : List Expr)
   | get (ptr idx : String)
+  | unary (op : String) (arg : Expr)
   | bin (op : String) (lhs rhs : Expr)
 deriving BEq, Inhabited
 
 abbrev Binding := String × Option Ty
 inductive Cmd where
-  | ghost (contract : Contract)
   | bind (lhs : Binding) (rhs : Expr)
   | store (ptr idx : String) (rhs : Expr)
   | eval (e : Expr)
@@ -133,15 +148,45 @@ deriving BEq, Inhabited
 structure FnDecl where
   publicFn : Bool
   name : String
-  region : Option String
+  regions : List String := []
   params : List (String × Ty)
   results : List Ty
   rail : Rail
   body : List Stmt
 deriving BEq, Inhabited
 
-/-- M0 lowering checks arity before using this projection. -/
 def FnDecl.result (f : FnDecl) : Ty := f.results.headD .unit
+
+def FnDecl.contract (f : FnDecl) : Contract := Id.run do
+  let mut req := #[]
+  let mut ens := #[]
+  for ann in f.rail.spec do
+    match ann with
+    | .requires h p => req := req.push (h, p)
+    | .ensures p => ens := ens.push p
+    | _ => pure ()
+  return ⟨req.toList, ens.toList⟩
+
+/-- Infer universally quantified regions in order of first appearance from
+    runtime parameters and capability rails when explicit binders are elided. -/
+def FnDecl.effectiveRegions (f : FnDecl) : List String := Id.run do
+  if !f.regions.isEmpty then return f.regions
+  let mut out : Array String := #[]
+  let add := fun (arr : Array String) (r : String) =>
+    if r.isEmpty || r == "static" || arr.contains r then arr else arr.push r
+  for (_, t) in f.params do
+    match t with
+    | .slice r _ => out := add out r
+    | .named n =>
+      if let [_, r] := n.splitOn "@" then out := add out r
+    | _ => pure ()
+  for tok in f.rail.cap do
+    if let [head, r] := tok.splitOn "@" then
+      if ["Memory", "Atomic", "Pool", "PoolRo"].contains head then
+        out := add out r
+  return out.toList
+
+def FnDecl.region (f : FnDecl) : Option String := f.effectiveRegions.head?
 
 structure Module where
   pkg : String
@@ -152,9 +197,8 @@ deriving BEq, Inhabited
 def Rail.strip (r : Rail) (caps : Bool) : Rail := if caps then {} else { cap := r.cap }
 
 partial def stripBody (caps : Bool) (xs : List Stmt) : List Stmt :=
-  xs.filterMap fun
-    | .node (.ghost _) .. => none
-    | .node c r b => some (.node c (r.strip caps) (stripBody caps b))
+  xs.map fun
+    | .node c r b => .node c (r.strip caps) (stripBody caps b)
 
 def strip (m : Module) (caps : Bool) : Module :=
   { m with specs := [], funcs := m.funcs.map fun f =>

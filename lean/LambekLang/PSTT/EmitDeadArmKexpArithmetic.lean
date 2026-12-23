@@ -87,6 +87,8 @@ private def smaller (hs : Given) : Nat → AExpr → Option Lean.Expr
         if a = x then
           if let some eq := equalsSize hs b then
             return mkApp5 (mkConst ``bound) (ev a) (ev b) cap h eq
+          if let some hLe := hs.lookup (.le b size) then
+            return mkApp5 (mkConst ``Nat.lt_of_lt_of_le) (ev a) (ev b) cap h hLe
       if let .le a b := p then
         if a = x then
           if let some g := smaller hs fuel b then

@@ -11,96 +11,127 @@ BIN = ROOT / ".lake/build/bin"
 LANG = BIN / "lambek_lang"
 BASE = ROOT / "build/mf-init-base.kexp"
 FOREST = ROOT / "examples/forest_chase/forest_chase.lbk"
-POLICIES = {"none": 3, "propext": 1, "constructive": 4}
+BSEARCH = ROOT / "examples/bsearch/bsearch.lbk"
+ARRAY_OPS = ROOT / "examples/array_ops/array_ops.lbk"
+POLICIES = {"none": 3, "propext": 1, "constructive": 4, "std": 0}
 
-RUNTIME = """func size['c](p: Slice@c[U32], n: U64) -> U64 {  # m: Mem@c[Unique; U32]
+RUNTIME = """fn size(p: Slice@c[U32], n: U64) -> U64 {  # m: Memory@c[Unique; U32]
     return n
 }
-pub func main() -> U64 {
+pub fn main() -> U64 {
     x := 20 + 22
     return x
 }
 """
-CONTRACT = """    spec {
-        requires val(m).len == n.toNat
-        ensures result.toNat == old(val(m)).len
-        ensures val(m) == old(val(m))
-    }
+CONTRACT = """    ## requires value(m).len == n.toNat
+    ## ensures result.toNat == old(value(m)).len
+    ## ensures value(m) == old(value(m))
 """
-AUTO = """proof halve(i,n: Nat) {
-    requires i < n
-    ensures i / 2 < n
-    show i / 2 < n by auto
-}
+AUTO = """## proof halve(i: Nat, n: Nat) {
+##     requires i < n
+##     ensures i / 2 < n
+##     show i / 2 < n by auto
+## }
 """
-PURE = """data enum Color {
-    Red, Blue(Nat)
-}
-spec func first[T](xs: Seq[T]): Opt[T] := xs.get?(0)
-spec large prop Uniform() := forall P: Prop, P -> P
-proof identity() {
-    ensures Uniform()
-    assume Q: Prop
-    assume h: Q
-    show Q by h
-}
-proof color(x: Color) {
-    ensures x == x
-    match x {
-        case Red => show Red == Red by refl
-        case Blue(i) => show Blue(i) == Blue(i) by refl
-    }
-}
-proof chain(a,b,c: Nat) {
-    requires ab: a == b
-    requires cb: c == b
-    ensures a == c
-    have bc: b == c by symm(cb)
-    calc { a == b by ab; == c by bc }
-}
-proof seqInd[T](xs: Seq[T], y: Nat) {
-    ensures y == y
-    induction xs generalizing y {
-        case nil => show y == y by refl
-        case cons(a,tl,ih) => show y == y by ih(y)
-    }
-}
-proof cases(n: Nat) {
-    ensures n <= n
-    if h: n == 0 { show n <= n by auto } else { show n <= n by auto }
-}
-proof wrap32() {
-    ensures U32(4294967295) + 1 == U32(0)
-    show U32(4294967295) + 1 == U32(0) by decide
-}
-proof wrap64() {
-    ensures U64(18446744073709551615) + 1 == U64(0)
-    show U64(18446744073709551615) + 1 == U64(0) by decide
-}
+PURE = """## enum Color {
+##     Red,
+##     Blue(Nat)
+## }
+## definition first[T](xs: Sequence[T]) -> Option[T] {
+##     xs.get?(0)
+## }
+## definition sum_nat(xs: Sequence[Nat]) -> Nat {
+##     match xs {
+##         case nil => 0
+##         case cons(h, t) => h + sum_nat(t)
+##     }
+## }
+## large proposition Uniform() {
+##     forall (P: Proposition) P -> P
+## }
+## proof identity() {
+##     ensures Uniform()
+##     assume Q: Proposition
+##     assume h: Q
+##     show Q by h
+## }
+## proof sum_nil() {
+##     ensures sum_nat(nil) == 0
+##     show sum_nat(nil) == 0 by reflexivity
+## }
+## proof color(x: Color) {
+##     ensures x == x
+##     match x {
+##         case Red => show Red == Red by reflexivity
+##         case Blue(i) => show Blue(i) == Blue(i) by reflexivity
+##     }
+## }
+## proof chainTest(a: Nat, b: Nat, c: Nat) {
+##     requires ab: a == b
+##     requires cb: c == b
+##     ensures a == c
+##     have bc: b == c by symmetry(cb)
+##     chain { a == b by ab; == c by bc }
+## }
+## proof seqInd[T](xs: Sequence[T], y: Nat) {
+##     ensures y == y
+##     induction xs generalizing y {
+##         case nil => show y == y by reflexivity
+##         case cons(a, tl, ih) => show y == y by ih(y)
+##     }
+## }
+## proof cases(n: Nat) {
+##     ensures n <= n
+##     if h: n == 0 { show n <= n by auto } else { show n <= n by auto }
+## }
+## proof wrap32() {
+##     ensures U32(4294967295) + 1 == U32(0)
+##     show U32(4294967295) + 1 == U32(0) by decide
+## }
+## proof wrap64() {
+##     ensures U64(18446744073709551615) + 1 == U64(0)
+##     show U64(18446744073709551615) + 1 == U64(0) by decide
+## }
 """ + AUTO + RUNTIME.replace("    return n", CONTRACT + "    return n")
 
-PROP = """proof propEq(P,Q: Prop) {
-    requires h: P <-> Q
-    ensures P == Q
-    show P == Q by ext(h)
-}
+QUOT = """## quotient Bag[T] {
+##     base Sequence[T]
+##     by Permutation[T]
+##     reflexive perm_refl
+##     symmetric perm_symm
+##     transitive perm_trans
+## }
+## definition bag_len[T](b: Bag[T]) -> Nat {
+##     Quotient.lift(fn(xs) => xs.len, length_respects, b)
+## }
+## proof bag_comm[T](xs: Sequence[T], ys: Sequence[T]) {
+##     ensures Bag.mk(append(xs, ys)) == [append(ys, xs)]
+##     show Bag.mk(append(xs, ys)) == [append(ys, xs)] by Quotient.sound(perm_append_comm(xs, ys))
+## }
 """
-FUN = """proof funEq(f,g: Nat -> Nat) {
-    requires h: forall i: Nat, f(i) == g(i)
-    ensures f == g
-    show f == g by ext(h)
-}
+
+PROP = """## proof propEq(P: Proposition, Q: Proposition) {
+##     requires h: P <-> Q
+##     ensures P == Q
+##     show P == Q by extensionality(h)
+## }
 """
-LEAN = """proof bounded(xs: Seq[U32], n: Nat) {
-    requires xs.len < n
-    ensures xs.len <= n
-    extern lean "Bounds.bounded"
-}
+FUN = """## proof funEq(f: Nat -> Nat, g: Nat -> Nat) {
+##     requires h: forall (i: Nat) f(i) == g(i)
+##     ensures f == g
+##     show f == g by extensionality(h)
+## }
 """
-HOL = """proof same[T: Inhabited](x: T) {
-    ensures x == x
-    extern isabelle "Order.same"
-}
+LEAN = """## proof bounded(xs: Sequence[U32], n: Nat) {
+##     requires xs.len < n
+##     ensures xs.len <= n
+##     extern lean "Bounds.bounded"
+## }
+"""
+HOL = """## proof same[T: Inhabited](x: T) {
+##     ensures x == x
+##     extern isabelle "Order.same"
+## }
 """
 
 
@@ -128,7 +159,7 @@ def require(ok, label):
 def erasure(work):
     plain = source(work, "plain", RUNTIME)
     ghost = source(work, "ghost", PURE)
-    for path in (FOREST, plain, ghost):
+    for path in (FOREST, BSEARCH, ARRAY_OPS, plain, ghost):
         require(run(LANG, path, "--check-erasure") == b"PASS\n", str(path))
         yield f"erasure {path.name}"
     named = run(LANG, FOREST, "--emit", "lirt")
@@ -150,7 +181,7 @@ def erasure(work):
                 run(LANG, path, "--check-spec", "--fmt", mode, "-o", formatted)
                 if path == ghost:
                     text = formatted.read_text()
-                    require(all(s in text for s in ("data enum Color", "proof seqInd", "old(")),
+                    require(all(s in text for s in ("## enum Color", "## proof seqInd", "old(")),
                             f"{mode} dropped ghost declarations")
             for fmt, expected in refs.items():
                 actual = run(LANG, formatted, "--check-spec", "--check-erasure", "--emit", fmt)
@@ -162,8 +193,8 @@ def erasure(work):
     require(plan.read_text().strip() and (work / "bench.lirb").read_bytes() == run(LANG, FOREST, *args),
             "entry, opt, plan and file output")
     yield "entry, opt, plan and binary file output"
-    shadow = source(work, "shadow", """spec func x(): U64 := 0
-func main() -> U64 {
+    shadow = source(work, "shadow", """## definition x() -> U64 { 0 }
+fn main() -> U64 {
     x := 1
     return x
 }""")
@@ -171,9 +202,9 @@ func main() -> U64 {
     yield "runtime binder shadows ghost name"
     help_text = run(LANG, "--help").decode()
     for flag in ("--entry", "--emit", "-o", "--emit-plan", "--fmt", "--check-erasure", "--opt",
-                 "--check-spec", "--emit-kexp", "--base-kexp", "--emit-vc"):
+                 "--check-spec", "--emit-kexp", "--base-kexp", "--import-kexp", "--emit-vc"):
         require(flag in help_text, f"help missing {flag}")
-    yield "help lists legacy and spec flags"
+    yield "help lists legacy, spec, and import-kexp flags"
 
 
 def header(data, policy):
@@ -188,8 +219,10 @@ def header(data, policy):
 
 
 def certificates(work):
+    ordered = ("none", "propext", "constructive")
     for name, body, policy in [("pure", PURE, "none"), ("prop", PROP, "propext"),
-                               ("fun", FUN, "constructive"), ("prop_auto", PROP + AUTO, "propext"),
+                               ("fun", FUN, "constructive"), ("quot", QUOT, "constructive"),
+                               ("prop_auto", PROP + AUTO, "propext"),
                                ("fun_auto", AUTO + FUN, "constructive")]:
         path = source(work, name, body)
         summary = run(LANG, path, "--check-spec")
@@ -216,9 +249,10 @@ def certificates(work):
             kernel = BIN / ("lambek-kernel-olean-" + backend)
             run(kernel, "--kexp", cert, "--policy", policy)
             yield False, f"{backend} {name} policy {policy}"
-            for lower, code in POLICIES.items():
+            for lower in ordered:
                 if lower == policy:
                     break
+                code = POLICIES[lower]
                 run(kernel, "--kexp", cert, "--policy", lower, reject="")
                 yield True, f"{backend} {name} policy {lower}"
                 # Only policyFlags changes. The digest covers bytes 64 onward.
@@ -226,6 +260,18 @@ def certificates(work):
                 forged.write_bytes(data[:8] + struct.pack("<I", code) + data[12:])
                 run(kernel, "--kexp", forged, "--policy", lower, reject="")
                 yield True, f"{backend} {name} forged {lower}"
+
+    # Verify --import-kexp closing an external Lean proof in both frozen kernels.
+    imp_src = source(work, "imp_provider", "## proof ext_id(n: Nat) { ensures n == n; show n == n by reflexivity }")
+    imp_delta = work / "imp_provider.kexp"
+    run(LANG, imp_src, "--emit-kexp", imp_delta)
+    ext_src = source(work, "imp_consumer",
+                     '## proof closed_by_import(n: Nat) { ensures n == n; extern lean "PSTT.Sample.ext_id" }')
+    closed_kexp = work / "imp_closed.kexp"
+    run(LANG, ext_src, "--base-kexp", BASE, "--import-kexp", imp_delta, "--emit-kexp", closed_kexp)
+    for backend in ("native", "llvm"):
+        run(BIN / ("lambek-kernel-olean-" + backend), "--kexp", closed_kexp, "--policy", "std")
+        yield False, f"{backend} import-kexp closed extern lean proof"
 
 
 def obligations(work):
@@ -264,47 +310,53 @@ def obligations(work):
 
 
 def contract(rail, clause, body="return"):
-    return f"func f() {{ # {rail}\n    spec {{ {clause} }}\n    {body}\n}}"
+    return f"fn f() {{ # {rail}\n    ## {clause}\n    {body}\n}}"
 
 
 def rejection_cases():
     sort_error = "type or proposition size mismatch"
     auto_error = "auto could not derive the goal"
-    mem = "m: Mem@c[Unique; U32]"
-    post = "ensures val(m).len == 0"
-    yield "forall Prop", "spec prop bad() := forall P: Prop, P", sort_error
-    yield "exists Prop", "spec prop bad() := exists P: Prop, P", sort_error
-    for sort in ("Col", "Prop"):
-        yield f"parameter over {sort}", f"spec prop bad[T: {sort}](x:T) := true", "only Set parameters"
-    for container in ("List", "Seq"):
-        yield f"{container}[Prop]", f"spec type Bad := {container}[Prop]", "non-Set argument"
-    yield "Prop_l as Prop", """spec large prop Large() := forall P: Prop, P
-spec prop small(p: Prop) := p
-spec prop bad() := small(Large())""", sort_error
-    yield "LEM", "proof bad(P: Prop) { ensures P || !P show P || !P by auto }", auto_error
-    yield "AC", """proof choose[T](R: Nat -> T -> Prop) {
-    requires h: forall i: Nat, exists x: T, R(i)(x)
-    ensures exists f: Nat -> T, forall i: Nat, R(i)(f(i))
-    show exists f: Nat -> T, forall i: Nat, R(i)(f(i)) by auto
-}""", auto_error
-    yield "Uninit", contract(mem.replace("Unique", "Uninit"), "requires val(m).len == 0"), "val on Uninit"
-    yield "consumed", contract(mem + " ->", post), "val on consumed capability"
-    yield "moved", contract(mem + " -> out", post), "val on consumed capability"
-    yield "freed", contract(mem, post, "free() # m\n    return"), "val on consumed capability"
-    yield "shared atomic", contract("m: Atomic@c[1/2; U32]", "requires val(m) == 1"), "val on shared atomic"
-    yield "old in precondition", contract(mem, "requires old(val(m)).len == 0"), "old outside"
-    yield "result in precondition", "func f() -> U64 { spec { requires result == 0 } return 0 }", "result outside"
-    early = "proof early() { ensures true show true by later() }"
+    mem = "m: Memory@c[Unique; U32]"
+    post = "ensures value(m).len == 0"
+    yield "forall Prop", "## proposition bad() { forall (P: Proposition) P }", sort_error
+    yield "exists Prop", "## proposition bad() { exists (P: Proposition) P }", sort_error
+    for sort in ("LargeType", "Proposition"):
+        yield f"parameter over {sort}", f"## proposition bad[T: {sort}](x: T) {{ true }}", "only Type parameters"
+    for container in ("Option", "Sequence"):
+        yield f"{container}[Proposition]", f"## type Bad {{ {container}[Proposition] }}", "non-Type argument"
+    yield "small type HProp", "## type HProp { WorldPerm -> Proposition }", "large type"
+    yield "LargeProposition as Proposition", """## large proposition Large() { forall (P: Proposition) P }
+## proposition small(p: Proposition) { p }
+## proposition bad() { small(Large()) }""", sort_error
+    yield "non-decreasing recursion", """## definition bad_rec(n: Nat) -> Nat {
+##     match n { case 0 => 0 case succ(k) => bad_rec(n) }
+## }""", "structurally decrease"
+    yield "LEM", "## proof bad(P: Proposition) { ensures P || !P; show P || !P by auto }", auto_error
+    yield "AC", """## proof choose[T](R: Nat -> T -> Proposition) {
+##     requires h: forall (i: Nat) exists (x: T) R(i)(x)
+##     ensures exists (f: Nat -> T) forall (i: Nat) R(i)(f(i))
+##     show exists (f: Nat -> T) forall (i: Nat) R(i)(f(i)) by auto
+## }""", auto_error
+    yield "Uninit", contract(mem.replace("Unique", "Uninit"), "requires value(m).len == 0"), "value on Uninit"
+    yield "consumed", contract(mem + " ->", post), "value on consumed capability"
+    yield "moved", contract(mem + " -> out", post), "value on consumed capability"
+    yield "freed", contract(mem, post, "free() # m\n    return"), "value on consumed capability"
+    yield "shared atomic", contract("m: Atomic@c[1/2; U32]", "requires value(m) == 1"), "value on shared atomic"
+    yield "old in precondition", contract(mem, "requires old(value(m)).len == 0"), "old outside"
+    yield "result in precondition", "fn f() -> U64 {\n    ## requires result == 0\n    return 0\n}", "result outside"
+    yield "false postcondition", "fn bad_post(x: U64) -> U64 {\n    ## ensures result == x + 1\n    return x\n}", "postcondition"
+    yield "broken decreases", "fn bad_dec(n: U64) -> U64 {\n    for i := n { ## decreases i.toNat\n        if i == 0 { return 0 }\n        continue(i)\n    }\n}", "decreases"
+    early = "## proof early() { ensures true; show true by later() }"
     yield "missing lemma", early, "unknown proof later"
-    yield "forward lemma", early + "\nproof later() { ensures true show true by decide }", "unknown proof later"
-    yield "unbound variable", "spec prop bad() := z == 0", "unknown primitive z"
-    yield "ghost function at runtime", """spec func secret(): U64 := 7
-func main() -> U64 { return secret() + 1 }""", "ghost reference"
-    yield "proof at runtime", """proof secret() { ensures true show true by decide }
-func main() -> U64 { return secret() }""", "ghost reference"
-    yield "bare proof at runtime", """proof secret() { ensures true show true by decide }
-func main() -> U64 { return secret }""", "ghost reference"
-    yield "false strict order", "proof bad(n: Nat) { ensures n < n show n < n by auto }", auto_error
+    yield "forward lemma", early + "\n## proof later() { ensures true; show true by decide }", "unknown proof later"
+    yield "unbound variable", "## proposition bad() { z == 0 }", "unknown primitive z"
+    yield "ghost function at runtime", """## definition secret() -> U64 { 7 }
+fn main() -> U64 { return secret() + 1 }""", "ghost reference"
+    yield "proof at runtime", """## proof secret() { ensures true; show true by decide }
+fn main() -> U64 { return secret() }""", "ghost reference"
+    yield "bare proof at runtime", """## proof secret() { ensures true; show true by decide }
+fn main() -> U64 { return secret }""", "ghost reference"
+    yield "false strict order", "## proof bad(n: Nat) { ensures n < n; show n < n by auto }", auto_error
     yield "shift breaks bound", AUTO.replace("i / 2", "(i << 1)"), auto_error
     yield "Isabelle without Inhabited", HOL.replace(": Inhabited", ""), "Isabelle requires Inhabited"
 
@@ -325,6 +377,7 @@ def invalid_flags(work):
     linked.hardlink_to(original_base)
     for label, error, args in [
         ("base alone", "requires --emit-kexp", ["--base-kexp", base]),
+        ("import alone", "requires --emit-kexp and --base-kexp", ["--import-kexp", base]),
         ("missing value", "missing value", ["--emit-kexp", "--check-spec"]),
         ("duplicate", "duplicate", ["--check-spec", "--check-spec"]),
         ("source overwrite", collision, ["--emit-kexp", path]),

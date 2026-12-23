@@ -28,7 +28,7 @@ private def exercise (base : ByteArray) (m : Ast.Module) (out entry file : Strin
 
 private def source := include_str "../../../examples/forest_chase/forest_chase.lbk"
 private def broken := source.replace "i >> 1" "i << 1"
-private def missing := source.replace "ValidForest(val(m)) && cur.toNat" "cur.toNat"
+private def missing := source.replace "ValidForest(value(m)) && cur.toNat" "cur.toNat"
 
 private def matchesIR (entry ir : String) : Bool := Id.run do
   let .ok m := parse source | return false
@@ -39,7 +39,7 @@ private def matchesIR (entry ir : String) : Bool := Id.run do
 #guard matchesIR "bench_main" (include_str "../../../examples/forest_chase/lbk_forest_bench.lirt")
 #guard (parse source).toOption.any fun m => (PSTT.checkModule m).toOption.isSome
 #guard broken != source && missing != source
-#guard (parse broken).toOption.isNone
+#guard (parse broken).toOption.any fun m => (PSTT.checkModule m >>= PSTT.Discharger.dischargeModule >>= PSTT.FuncVC.verifyModule m).toOption.isNone
 
 -- The runtime parser has no left-shift production. Exercise the AST API
 -- independently, then exercise the arithmetic failure with multiplication.
@@ -144,7 +144,7 @@ def main (args : List String) : IO Unit := do
   let run := fun out entry => exercise base m out entry
     (if entry == "main" then "lbk_forest" else "lbk_forest_bench")
   let negative := do
-    let bogus := source ++ "\nproof invalid(x: Nat) { ensures x < x show x < x by auto }\n"
+    let bogus := source ++ "\n## proof invalid(x: Nat) {\n##     ensures x < x\n##     show x < x by auto\n## }\n"
     reject base (← IO.ofExcept (parse bogus)) "unrelated false proof"
     reject base (shifted m) "left shift"
     reject base (← IO.ofExcept (parse (source.replace "i >> 1" "i * 2"))) "doubling"

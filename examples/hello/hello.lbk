@@ -1,6 +1,6 @@
 package hello
 
-pub func main() -> U64 {  # w: IoWait
+pub fn main() -> U64 {  # w: IoWait
     n := write_stdout("Hello, world! (Lambek .lbk)\n")  # w
     if n == 28 {
         return 0

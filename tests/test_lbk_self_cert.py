@@ -85,9 +85,9 @@ def tampering(ir, plan, cert):
 def bad_sources(work):
     source = LBK.read_text()
     for label, old, new, diagnostic in [
-        ("left shift", "i >> 1", "i << 1", "expected expression, got [i, <<, 1]"),
-        ("doubling", "i >> 1", "i * 2", "unsolved VC"),
-        ("missing precondition", "ValidForest(val(m)) && cur.toNat", "cur.toNat", "unsolved VC"),
+        ("left shift", "i >> 1", "i << 1", "parent_of: postcondition"),
+        ("doubling", "i >> 1", "i * 2", "parent_of: postcondition"),
+        ("missing precondition", "ValidForest(value(m)) && cur.toNat", "cur.toNat", "chase_root"),
     ]:
         require(source.count(old) == 1, f"ambiguous mutation for {label}")
         bad = work / "bad.lbk"
@@ -107,7 +107,7 @@ def bad_flags(work):
     alias = work / "alias"
     alias.symlink_to(src)
     external = work / "external.lbk"
-    external.write_text('package Sample\nproof p(n: Nat) { ensures n == n extern lean "Sample.p" }\n')
+    external.write_text('package Sample\n## proof p(n: Nat) { ensures n == n; extern lean "Sample.p" }\n')
     vc = work / "Sample_VC.lean"
     collision = "paths must be distinct"
     for label, path, diagnostic, args in [

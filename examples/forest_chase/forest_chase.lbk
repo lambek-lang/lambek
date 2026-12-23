@@ -1,10 +1,11 @@
 package forest_chase
 
-spec prop ValidForest(xs: Seq[U32]): Prop :=
-    forall i: Nat, i < xs.len -> xs[i].toNat < xs.len
+## proposition ValidForest(xs: Sequence[U32]) {
+##     forall (i: Nat) i < xs.len -> xs[i].toNat < xs.len
+## }
 
-pub func parent_of(i: U64) -> U32 {
-    spec { ensures result.toNat <= i.toNat }
+pub fn parent_of(i: U64) -> U32 {
+    ## ensures result.toNat <= i.toNat
     if i < 16 {
         return U32(i)
     } else {
@@ -12,14 +13,13 @@ pub func parent_of(i: U64) -> U32 {
     }
 }
 
-pub func fill_forest['c](p: Slice@c[U32], n: U64) -> Unit {  # m: Mem@c[Unique; U32]
-    spec {
-        requires n.toNat == val(m).len
-        ensures ValidForest(val(m))
-    }
-    for j := 0 {  ## invariant j <= n && ValidForest(val(m))
+pub fn fill_forest(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32]
+    ## requires n.toNat == value(m).len && ValidForest(value(m))
+    ## ensures ValidForest(value(m))
+    for j := 0 {  ## invariant j.toNat <= n.toNat && ValidForest(value(m))
+                  ## decreases n.toNat - j.toNat
         if j < n {
-            if Some(i) := lt_idx(j, p) {
+            if Some(i) := check_index(j, p) {
                 p[i] = parent_of(j)  # m
                 continue(j + 1)
             } else {
@@ -31,16 +31,15 @@ pub func fill_forest['c](p: Slice@c[U32], n: U64) -> Unit {  # m: Mem@c[Unique; 
     }
 }
 
-pub func chase_root['c](p: Slice@c[U32], cur, rem, hops: U64) -> U64 {  # m: Mem@c[Unique; U32]
-    spec {
-        requires ValidForest(val(m)) && cur.toNat < val(m).len
-        ensures ValidForest(val(m))
-    }
-    for cur, rem, hops := cur, rem, hops {  ## invariant cur.toNat < val(m).len
+pub fn chase_root(p: Slice@c[U32], cur: U64, rem: U64, hops: U64) -> U64 {  # m: Memory@c[Unique; U32]
+    ## requires ValidForest(value(m)) && cur.toNat < value(m).len
+    ## ensures ValidForest(value(m))
+    for cur := cur, rem := rem, hops := hops {  ## invariant cur.toNat < value(m).len
+                                                ## decreases rem.toNat
         if rem == 0 {
             return cur * 31 + hops
         }
-        if Some(i) := lt_idx(cur, p) {
+        if Some(i) := check_index(cur, p) {
             nxt := U64(p[i])  # m
             if nxt == cur {
                 return cur * 31 + hops
@@ -52,11 +51,11 @@ pub func chase_root['c](p: Slice@c[U32], cur, rem, hops: U64) -> U64 {  # m: Mem
     }
 }
 
-pub func sum_roots['c](p: Slice@c[U32], n: U64) -> U64 {  # m: Mem@c[Unique; U32]
-    spec {
-        requires ValidForest(val(m)) && n.toNat == val(m).len
-    }
-    for i, acc := 0, 0 {  ## invariant i <= n
+pub fn sum_roots(p: Slice@c[U32], n: U64) -> U64 {  # m: Memory@c[Unique; U32]
+    ## requires ValidForest(value(m)) && n.toNat == value(m).len
+    ## ensures ValidForest(value(m))
+    for i := 0, acc := 0 {  ## invariant i.toNat <= n.toNat && ValidForest(value(m))
+                            ## decreases n.toNat - i.toNat
         if i < n {
             score := chase_root(p, i, 64, 0)  # m
             continue(i + 1, acc + score)
@@ -66,9 +65,11 @@ pub func sum_roots['c](p: Slice@c[U32], n: U64) -> U64 {  # m: Mem@c[Unique; U32
     }
 }
 
-pub func run_rounds['c](p: Slice@c[U32], n, rounds: U64) -> U64 {  # m: Mem@c[Unique; U32]
-    spec { requires ValidForest(val(m)) && n.toNat == val(m).len }
-    for rem, acc := rounds, 0 {  ## decreases rem
+pub fn run_rounds(p: Slice@c[U32], n: U64, rounds: U64) -> U64 {  # m: Memory@c[Unique; U32]
+    ## requires ValidForest(value(m)) && n.toNat == value(m).len
+    ## ensures ValidForest(value(m))
+    for rem := rounds, acc := 0 {  ## invariant ValidForest(value(m))
+                                   ## decreases rem.toNat
         if rem == 0 {
             return acc
         }
@@ -77,7 +78,7 @@ pub func run_rounds['c](p: Slice@c[U32], n, rounds: U64) -> U64 {  # m: Mem@c[Un
     }
 }
 
-pub func main() -> U64 {
+pub fn main() -> U64 {
     n := 64
     match alloc_u32_buf(n) {
     case None =>
@@ -90,7 +91,7 @@ pub func main() -> U64 {
     }
 }
 
-pub func bench_main() -> U64 {
+pub fn bench_main() -> U64 {
     n := 4096
     match alloc_u32_buf(n) {
     case None =>

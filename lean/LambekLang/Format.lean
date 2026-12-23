@@ -3,10 +3,12 @@ namespace LambekLang
 open Ast
 
 private def join := String.intercalate ", "
-private def showTy : Ty → String
-  | .u64 => "U64" | .u32 => "U32" | .unit => "Unit"
+private partial def showTy : Ty → String
+  | .u8 => "U8" | .u16 => "U16" | .u32 => "U32" | .u64 => "U64"
+  | .bool => "Bool" | .unit => "Unit"
   | .named x => x
-  | .slice c => s!"Slice@{c}[U32]" | .idx p => s!"Idx[{p}]"
+  | .slice c elem => s!"Slice@{c}[{showTy elem}]"
+  | .idx p => s!"Index[{p}]"
 
 private def typed (x : String) (t : Ty) := x ++ ": " ++ showTy t
 
@@ -24,22 +26,24 @@ partial def showExpr (full : Bool) (e : Expr) (nested := false) : String :=
   match e with
   | .var x => x
   | .lit n => toString n
+  | .boolLit b => if b then "true" else "false"
   | .str s => escapeString s
   | .call f args => f ++ "(" ++ join (args.map (showExpr full ·)) ++ ")"
   | .get p i => if full then s!"slice_get[U32]({p}, {i})" else s!"{p}[{i}]"
+  | .unary op x => op ++ showExpr full x true
   | .bin op x y =>
     let s := s!"{showExpr full x true} {op} {showExpr full y true}"
     if nested then "(" ++ s ++ ")" else s
 
-def memDecl (c x : String) : Tokens := [x,":","Mem@" ++ c,"[","Unique",";","U32","]"]
-def ioDecl (x : String) : Tokens := [x,":","IoWait"]
+def memDecl (c x : String) (elem := "U32") : Tokens := [x, ":", "Memory@" ++ c, "[", "Unique", ";", elem, "]"]
+def ioDecl (x : String) : Tokens := [x, ":", "IoWait"]
 
 private def capLeft (ts : Tokens) : Tokens :=
   (ts.splitOn "->").headD []
 
 def fnMem (f : FnDecl) : String :=
   match (comma (capLeft f.rail.cap)).findSome? fun
-    | x :: ":" :: head :: "[" :: _ => if head.startsWith "Mem@" then some x else none
+    | x :: ":" :: head :: "[" :: _ => if head.startsWith "Memory@" then some x else none
     | _ => none with
   | some x => x
   | none => ""
@@ -55,7 +59,7 @@ private def tokens (ts : Tokens) : String := Id.run do
   let mut s := ""
   let mut prev := ""
   for t in ts do
-    if !s.isEmpty && !t.startsWith "." && !["[","("].contains prev && ![",",":",";","[","]","(",")"].contains t then
+    if !s.isEmpty && !t.startsWith "." && !["[", "("].contains prev && ![",", ":", ";", "[", "]", "(", ")"].contains t then
       s := s ++ " "
     s := s ++ t
     prev := t
@@ -70,6 +74,12 @@ private partial def ghostTy : GhostTy → String
   | .prod a b => parens (ghostTy a ++ " * " ++ ghostTy b)
   | .arrow a b => parens (ghostTy a ++ " -> " ++ ghostTy b)
 
+private partial def pat : Pattern → String
+  | .lit n => toString n
+  | .quot p => "[" ++ pat p ++ "]"
+  | .ctor x [] => x
+  | .ctor x ps => x ++ parens (join (ps.map pat))
+
 private partial def ghost (e : GhostExpr) (minPrec := 0) : String :=
   let sub := fun x => ghost x 0
   let wrap := fun p s => if p < minPrec then parens s else s
@@ -78,7 +88,7 @@ private partial def ghost (e : GhostExpr) (minPrec := 0) : String :=
   | .lit n => toString n
   | .result => "result"
   | .old x => "old" ++ parens (sub x)
-  | .val c t => "val" ++ parens (join ((c :: t.toList).map sub))
+  | .val c t => "value" ++ parens (join ((c :: t.toList).map sub))
   | .put x => "put" ++ parens (sub x)
   | .field x f => ghost x 10 ++ "." ++ f
   | .index x i => ghost x 10 ++ "[" ++ sub i ++ "]"
@@ -91,89 +101,121 @@ private partial def ghost (e : GhostExpr) (minPrec := 0) : String :=
     let r := ghost y (if p <= 2 then p else p+1)
     wrap p (l ++ " " ++ op ++ " " ++ r)
   | .quant all x t b =>
-    wrap 0 ((if all then "forall " else "exists ") ++ x ++ ": " ++ ghostTy t ++ ", " ++ sub b)
+    wrap 0 ((if all then "forall (" else "exists (") ++ x ++ ": " ++ ghostTy t ++ ") " ++ sub b)
   | .ite c a b => wrap 0 s!"if {sub c} then {sub a} else {sub b}"
   | .lam xs b => wrap 0 ("fn" ++ parens (join xs) ++ " => " ++ sub b)
+  | .cases scrut arms =>
+    let body := String.intercalate " " (arms.map fun (p, b) => s!"case {pat p} => {sub b}")
+    wrap 0 s!"match {sub scrut} \{ {body} }"
 
 private def labelText (h : Option String) := (h.map (· ++ ": ")).getD ""
-private def contractText (n : Nat) (c : Contract) :=
-  String.join (c.requires.map fun (h,e) => indent n ++ "requires " ++ labelText h ++ ghost e ++ "\n") ++
-  String.join (c.ensures.map fun e => indent n ++ "ensures " ++ ghost e ++ "\n")
 
 private def why : Justification → String
   | .exact e => ghost e
-  | .auto => "auto" | .refl => "refl" | .decide => "decide"
-  | .symm e => "symm" ++ parens (ghost e)
+  | .auto => "auto" | .refl => "reflexivity" | .decide => "decide"
+  | .symm e => "symmetry" ++ parens (ghost e)
   | .unfold x => "unfold " ++ x
-  | .ext e => "ext" ++ (e.map fun x => parens (ghost x)).getD ""
-  | .rw rs => "rw [" ++ join (rs.map fun (rev,e) => (if rev then "<- " else "") ++ ghost e) ++ "]"
+  | .ext e => "extensionality" ++ (e.map fun x => parens (ghost x)).getD ""
+  | .rw rs => "rewrite [" ++ join (rs.map fun (rev, e) => (if rev then "<- " else "") ++ ghost e) ++ "]"
 
-private partial def pat : Pattern → String
-  | .lit n => toString n
-  | .quot p => "[" ++ pat p ++ "]"
-  | .ctor x [] => x
-  | .ctor x ps => x ++ parens (join (ps.map pat))
+private def prefixGhost (lines : List String) : String :=
+  String.join (lines.map fun l => "## " ++ l ++ "\n")
 
-private partial def proofText (n : Nat) (steps : List ProofStep) : String :=
+private partial def proofLines (n : Nat) (steps : List ProofStep) : List String :=
   let pad := indent n
-  let block := fun xs => "{\n" ++ proofText (n+1) xs ++ pad ++ "}"
+  let block := fun xs => ["{"] ++ proofLines (n+1) xs ++ [pad ++ "}"]
   let arms := fun (xs : List (List Pattern × List ProofStep)) =>
-    "{\n" ++ String.join (xs.map fun (ps,ss) =>
-      pad ++ "case " ++ join (ps.map pat) ++ " =>\n" ++ proofText (n+1) ss) ++ pad ++ "}"
-  String.join (steps.map fun s => pad ++ (match s with
-    | .haveFact h e j => s!"have {h}: {ghost e} by {why j}"
-    | .assert e => "assert " ++ ghost e
-    | .assume x e => s!"assume {x}: {ghost e}"
-    | .obtain xs e => s!"obtain {join xs} from {ghost e}"
-    | .split l r => s!"split {block l} {block r}"
-    | .showGoal e j => s!"show {ghost e} by {why j}"
-    | .casesIf h e a b => s!"if {labelText h}{ghost e} {block a} else {block b}"
-    | .cases es cs => "match " ++ join (es.map (ghost ·)) ++ " " ++ arms cs
-    | .induction x ys cs => "induction " ++ x ++
-        (if ys.isEmpty then "" else " generalizing " ++ join ys) ++ " " ++ arms cs
+    ["{"] ++ (xs.flatMap fun (ps, ss) =>
+      [pad ++ "case " ++ join (ps.map pat) ++ " =>"] ++ proofLines (n+1) ss) ++ [pad ++ "}"]
+  steps.flatMap fun s =>
+    match s with
+    | .haveFact h e j => [pad ++ s!"have {h}: {ghost e} by {why j}"]
+    | .assert e => [pad ++ "assert " ++ ghost e]
+    | .assume x e => [pad ++ s!"assume {x}: {ghost e}"]
+    | .obtain xs e => [pad ++ s!"obtain {join xs} from {ghost e}"]
+    | .split l r =>
+      let ls := block l
+      let rs := block r
+      [pad ++ "split " ++ ls.headD "{"] ++ (ls.drop 1).dropLast ++ [pad ++ "} " ++ rs.headD "{"] ++ rs.drop 1
+    | .showGoal e j => [pad ++ s!"show {ghost e} by {why j}"]
+    | .casesIf h e a b =>
+      let ys := block a
+      let ns := block b
+      [pad ++ s!"if {labelText h}{ghost e} " ++ ys.headD "{"] ++
+        (ys.drop 1).dropLast ++
+        [pad ++ "} else " ++ ns.headD "{"] ++ ns.drop 1
+    | .cases es cs =>
+      let body := arms cs
+      [pad ++ "match " ++ join (es.map (ghost ·)) ++ " " ++ body.headD "{"] ++ body.drop 1
+    | .induction x ys cs =>
+      let body := arms cs
+      let hdr := "induction " ++ x ++ (if ys.isEmpty then "" else " generalizing " ++ join ys)
+      [pad ++ hdr ++ " " ++ body.headD "{"] ++ body.drop 1
     | .calc lhs links =>
-      "calc {\n" ++ String.join (links.zipIdx.map fun ((op,e,j),i) =>
+      [pad ++ "chain {"] ++
+      (links.zipIdx.map fun ((op, e, j), i) =>
         indent (n+1) ++ (if i == 0 then ghost lhs 10 ++ " " else "") ++
-          s!"{op} {ghost e 10} by {why j}\n") ++ pad ++ "}") ++ "\n")
+          s!"{op} {ghost e 10} by {why j}") ++
+      [pad ++ "}"]
 
 private def headerText (kind : String) (h : GhostHeader) :=
   (if h.isPublic then "pub " else "") ++ kind ++ " " ++ h.name ++
     (if h.typeParams.isEmpty then "" else "[" ++
-      join (h.typeParams.map fun (x,t) => x ++ (t.map (": " ++ ·)).getD "") ++ "]")
+      join (h.typeParams.map fun (x, t) => x ++ (t.map (": " ++ ·)).getD "") ++ "]")
 
 private def arguments (ps : GhostParams) :=
-  parens (join (ps.map fun (x,t) => x ++ ": " ++ ghostTy t))
+  parens (join (ps.map fun (x, t) => x ++ ": " ++ ghostTy t))
 
 private def specText : SpecDecl → String
+  | .enumDecl h cs =>
+    let items := cs.map fun (c, fs) =>
+      indent 1 ++ c ++ (if fs.isEmpty then "" else parens (join (fs.map ghostTy)))
+    prefixGhost ([headerText "enum" h ++ " {"] ++ items ++ ["}"])
+  | .typeAlias h large t =>
+    prefixGhost [headerText (if large then "large type" else "type") h ++ " { " ++ ghostTy t ++ " }"]
+  | .quot h base rel eq =>
+    let eqLines := match eq with
+      | .bundle n => [indent 1 ++ "equivalence " ++ n]
+      | .laws r s t => [indent 1 ++ "reflexive " ++ r, indent 1 ++ "symmetric " ++ s, indent 1 ++ "transitive " ++ t]
+    prefixGhost ([headerText "quotient" h ++ " {",
+      indent 1 ++ "base " ++ ghostTy base,
+      indent 1 ++ "by " ++ ghostTy rel] ++ eqLines ++ ["}"])
   | .prop h ps large b =>
-    headerText (if large then "spec large prop" else "spec prop") h ++ arguments ps ++ " : Prop := " ++ ghost b
-  | .func h ps t b => headerText "spec func" h ++ arguments ps ++ " : " ++ ghostTy t ++ " := " ++ ghost b
-  | .typeAlias h t => headerText "spec type" h ++ " := " ++ ghostTy t
-  | .quot h t r eq => headerText "spec quot" h ++ " := " ++ ghostTy t ++ " / " ++ ghostTy r ++
-    (eq.map fun e => " { proof equiv := " ++ ghost e ++ " }").getD ""
+    prefixGhost [headerText (if large then "large proposition" else "proposition") h ++
+      arguments ps ++ " { " ++ ghost b ++ " }"]
+  | .func h ps t b =>
+    prefixGhost [headerText "definition" h ++ arguments ps ++ " -> " ++ ghostTy t ++ " { " ++ ghost b ++ " }"]
   | .proof h ps c b =>
+    let reqs := c.requires.map fun (l, e) => indent 1 ++ "requires " ++ labelText l ++ ghost e
+    let enss := c.ensures.map fun e => indent 1 ++ "ensures " ++ ghost e
     let body := match b with
-      | .steps ss => proofText 1 ss
-      | .external p sym => "    extern " ++ (if p == .lean then "lean" else "isabelle") ++ " \"" ++ sym ++ "\"\n"
-    headerText "proof" h ++ arguments ps ++ " {\n" ++ contractText 1 c ++ body ++ "}"
+      | .steps ss => proofLines 1 ss
+      | .external p sym => [indent 1 ++ "extern " ++ (if p == .lean then "lean" else "isabelle") ++ " \"" ++ sym ++ "\""]
+    prefixGhost ([headerText "proof" h ++ arguments ps ++ " {"] ++ reqs ++ enss ++ body ++ ["}"])
 
 private def annotation : Annotation → String
+  | .requires h e => "requires " ++ labelText h ++ ghost e
+  | .ensures e => "ensures " ++ ghost e
   | .invariant e => "invariant " ++ ghost e
   | .decreases e => "decreases " ++ ghost e
   | .unreachable .auto => "unreachable by auto"
-  | .unreachable (.named x) => "unreachable by " ++ x
+  | .unreachable (.proof e) => "unreachable by " ++ ghost e
 
-private def rails (cap : Tokens) (spec : List Annotation) :=
-  (if cap.isEmpty then "" else "  # " ++ tokens cap) ++
-  (if spec.isEmpty then "" else "  ## " ++ String.intercalate "; " (spec.map annotation))
+private def capRail (cap : Tokens) :=
+  if cap.isEmpty then "" else "  # " ++ tokens cap
+
+private def stackedSpec (depth : Nat) (spec : List Annotation) : String :=
+  String.join (spec.map fun a => indent depth ++ "## " ++ annotation a ++ "\n")
 
 partial def usesMem (m : Ast.Module) : Expr → Bool
   | .get .. => true
+  | .unary _ a => usesMem m a
   | .bin _ a b => usesMem m a || usesMem m b
   | .call f args => m.funcs.any (fun g => g.name == f && g.region.isSome) || args.any (usesMem m)
   | _ => false
 
 partial def usesIo (m : Ast.Module) : Expr → Bool
+  | .unary _ a => usesIo m a
   | .bin _ a b => usesIo m a || usesIo m b
   | .call f args =>
     f == "write_stdout" || m.funcs.any (fun g => g.name == f && !(fnIo g).isEmpty) || args.any (usesIo m)
@@ -218,8 +260,13 @@ def capShortForm (m : Ast.Module) (owner ioOwner : String) (c : Cmd) : Tokens :=
   | _ => []
 
 private def rhsType (m : Ast.Module) (env : List (String × Ty)) : Expr → Ty
-  | .bin _ a _ => rhsType m env a
+  | .boolLit _ => .bool
+  | .unary "!" _ => .bool
+  | .bin op a _ =>
+    if ["==", "!=", "<", "<=", ">", ">="].contains op then .u64 else rhsType m env a
   | .get .. | .call "U32" _ => .u32
+  | .call "U8" _ => .u8
+  | .call "U16" _ => .u16
   | .call "write_stdout" _ => .u64
   | .var x => (env.lookup x).getD .u64
   | .call f _ => ((m.funcs.find? (·.name == f)).map (·.result)).getD .u64
@@ -232,18 +279,15 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
   let mut out := ""
   let fmt := fun e => showExpr full e
   for .node c r body in xs do
-    if let .ghost spec := c then
-      out := out ++ indent depth ++ "spec {\n" ++ contractText (depth+1) spec ++ indent depth ++ "}\n"
-      continue
     let mut cap := if full then capForm m owner region ioOwn c else []
     let mut subOwner := owner
     let mut inner := locals
     let mut block := false
     let mut arm := false
     let head ← match c with
-      | .bind (x,_) e => do
-        let t := rhsType m locals e
-        locals := (x,t) :: locals
+      | .bind (x, explicitTy) e => do
+        let t := explicitTy.getD (rhsType m locals e)
+        locals := (x, t) :: locals
         pure ((if full then typed x t else x) ++ " := " ++ fmt e)
       | .store p i e => pure s!"{p}[{i}] = {fmt e}"
       | .eval e@(.call "free_u32_buf" _) => do cap := r.cap; owner := ""; pure (fmt e)
@@ -252,16 +296,16 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
       | .next args => pure ("continue(" ++ join (args.map fmt) ++ ")")
       | .loop args => do
         block := true
-        let bs := args.map fun ((x,_),e) => (x,rhsType m locals e)
+        let bs := args.map fun ((x, explicitTy), e) => (x, explicitTy.getD (rhsType m locals e))
         inner := bs ++ locals
-        let hdr := if full then join ((bs.zip args).map fun ((x,t),(_,e)) => typed x t ++ " = " ++ fmt e)
-          else join (bs.map Prod.fst) ++ " := " ++ join (args.map (fmt ·.2))
+        let hdr := join ((bs.zip args).map fun ((x, t), (_, e)) =>
+          (if full then typed x t else x) ++ " := " ++ fmt e)
         pure ("for " ++ hdr)
-      | .narrow (i,_) cur p => do
+      | .narrow (i, _) cur p => do
         block := true
-        inner := (i,.idx p) :: locals
+        inner := (i, .idx p) :: locals
         let b := if full then typed i (.idx p) else i
-        pure s!"if Some({b}) := lt_idx({fmt cur}, {p})"
+        pure s!"if Some({b}) := check_index({fmt cur}, {p})"
       | .test e => do block := true; pure ("if " ++ fmt e)
       | .otherwise => do block := true; pure "else"
       | .inspect e => do block := true; pure ("match " ++ fmt e)
@@ -270,10 +314,12 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
         cap := r.cap
         subOwner := cap.getLast?.getD owner
         pure ("case " ++ (a.map (fun p => s!"Some({p})")).getD "None" ++ " =>")
-      | .ghost _ => pure ""
     let pad := indent (if arm then depth-1 else depth)
+    let inlineSpec := if !block && !r.spec.isEmpty then "  ## " ++ String.intercalate "; " (r.spec.map annotation) else ""
     out := (if c == .otherwise then (out.dropEnd 1).toString ++ " " else out ++ pad) ++ head ++
-      (if block then " {" else "") ++ rails cap r.spec ++ "\n"
+      (if block then " {" else "") ++ capRail cap ++ inlineSpec ++ "\n"
+    if block && !r.spec.isEmpty then
+      out := out ++ stackedSpec (depth + 1) r.spec
     if block || arm then
       out := out ++ bodyText m full (if arm then depth else depth+1) region subOwner ioOwn inner body
     if block then out := out ++ pad ++ "}\n"
@@ -281,19 +327,23 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
 
 private def render (m : Ast.Module) (full : Bool) : String := Id.run do
   let mut out := "package " ++ m.pkg ++ "\n"
-  if !m.specs.isEmpty then out := out ++ "\n" ++ String.intercalate "\n" (m.specs.map specText) ++ "\n"
+  if !m.specs.isEmpty then out := out ++ "\n" ++ String.intercalate "\n" (m.specs.map specText)
   for f in m.funcs do
-    let c := f.region.getD ""
+    let regs := f.effectiveRegions
+    let c := regs.headD ""
     let memOwn := fnMem f
     let ioOwn := fnIo f
     let caps := joinComma ((if c.isEmpty then [] else [memDecl c memOwn]) ++
                            (if ioOwn.isEmpty then [] else [ioDecl ioOwn]))
-    let args := join (f.params.zipIdx.map fun ((x,t),i) =>
-      if !full && (f.params[i+1]?).any (·.2 == t) then x else typed x t)
-    out := out ++ "\n" ++ (if f.publicFn then "pub " else "") ++ "func " ++ f.name ++
-      (if c.isEmpty then "" else "['" ++ c ++ "]") ++ "(" ++ args ++ ")" ++
+    let regText := if full && !regs.isEmpty then
+        "[" ++ join (regs.map (· ++ ": Region")) ++ "]"
+      else ""
+    let args := join (f.params.map fun (x, t) => typed x t)
+    out := out ++ "\n" ++ (if f.publicFn then "pub " else "") ++ "fn " ++ f.name ++
+      regText ++ "(" ++ args ++ ")" ++
       (if f.results.isEmpty then "" else " -> " ++ join (f.results.map showTy)) ++ " {" ++
-      rails (if full && !caps.isEmpty then caps ++ ["->"] ++ caps else caps) f.rail.spec ++ "\n" ++
+      capRail (if full && !caps.isEmpty then caps ++ ["->"] ++ caps else caps) ++ "\n" ++
+      stackedSpec 1 f.rail.spec ++
       bodyText m full 1 c memOwn ioOwn f.params f.body ++ "}\n"
   return out
 

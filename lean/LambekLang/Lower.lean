@@ -52,8 +52,10 @@ private def len (l h : Nat) : Verify.V := .len 4 (.var l) (.var h)
 private def topTy : Verify.C := .stackTop 0 0
 private def baseTy : Verify.C := .base 0 (.var 0) (.var 1)
 private def scalar : Ast.Ty → Result Verify.V
-  | .u64 => pure (.bits (.int .u64))
+  | .u8 => pure (.bits (.int .u8))
+  | .u16 => pure (.bits (.int .u16))
   | .u32 => pure (.bits (.int .u32))
+  | .u64 | .bool => pure (.bits (.int .u64))
   | t => throw s!"expected scalar, got {repr t}"
 
 /-- Paths are relative to the root of their fragment until final assembly. -/
@@ -158,13 +160,13 @@ private def pureOp (op : PureOp) (args : List Nat) (name := "") : M Nat := do
 private def lit (n : Nat) := pureOp (.const .u64 n.toUInt64) []
 private def buffer (v : Value) : M (Nat × Nat) := do
   let some (ptr,n) := (← get).scope.buf | throw "no live slice"
-  unless (v.ty matches .slice _) && v.reg == ptr do throw "expected owned slice"
+  unless (v.ty matches .slice _ _) && v.reg == ptr do throw "expected owned slice"
   return (ptr,n)
 
 private def access (p i name : String) (val : Option Nat) : M Value := do
   let (ptr,n) ← buffer (← lookup p)
   let idx ← lookup i
-  unless idx.ty == .idx p do throw s!"expected {i}: Idx[{p}]"
+  unless idx.ty == .idx p do throw s!"expected {i}: Index[{p}]"
   let s := (← get).scope
   let a ← vr; let one ← vr; let b ← vr
   emit (.mem (.splitIdxPos a one b (← pos) (← pos) idx.reg n))
@@ -191,6 +193,7 @@ private def access (p i name : String) (val : Option Nat) : M Value := do
 
 private def alu : String → M AluOp
   | "+" => pure .add | "-" => pure .sub | "*" => pure .mul | ">>" => pure .shr
+  | "<<" => pure .shl | "&" => pure .and | "|" => pure .or | "^" => pure .xor
   | "==" => pure .eq | "<" => pure .lt | "<=" => pure .le
   | op => throw s!"unsupported operator {op}"
 
@@ -247,7 +250,7 @@ private def invoke (f : String) (args : List Value) (name := "") : M (Option Val
   unless args.length == fn.params.length do throw s!"arity of {f}"
   let mut regs := #[]
   for (v,(_,t)) in args.zip fn.params do
-    if let .slice _ := t then
+    if let .slice _ _ := t then
       let (ptr,n) ← buffer v
       regs := regs.push ptr |>.push n
     else
@@ -259,7 +262,7 @@ private def invoke (f : String) (args : List Value) (name := "") : M (Option Val
   let mut inCaps := #[]
   let mut outCaps := #[]
   if fn.region.isSome then
-    if s.owner.isEmpty then throw "missing Mem"
+    if s.owner.isEmpty then throw "missing Memory"
     sub := { cells := [(0,0)], pos := [(0,.var 0),(1,.var 1)] }
     let d ← cr s.owner
     inCaps := inCaps.push s.cap
@@ -275,22 +278,45 @@ private def invoke (f : String) (args : List Value) (name := "") : M (Option Val
   push (.call id regs.toList inCaps.toList ds outCaps.toList sub)
   return ds.head?.map (Value.mk fn.result ·)
 
+private def intWidthOf : Ast.Ty → M IntWidth
+  | .u8 => pure .u8
+  | .u16 => pure .u16
+  | .u32 => pure .u32
+  | .u64 | .bool => pure .u64
+  | t => throw s!"expected integer scalar, got {repr t}"
+
 private partial def eval (e : Ast.Expr) (name := "") : M Value := do
   match e with
   | .var x => lookup x
   | .lit n => return ⟨.u64, ← pureOp (.const .u64 n.toUInt64) [] name⟩
+  | .boolLit b => return ⟨.bool, ← pureOp (.const .u64 (if b then 1 else 0)) [] name⟩
   | .str _ => throw "string literal is only supported in write_stdout"
   | .get p i => access p i name none
+  | .unary "!" a =>
+    let x ← eval a
+    let w ← intWidthOf x.ty
+    let z ← pureOp (.const w 0) []
+    return ⟨x.ty, ← pureOp (.alu .eq) [x.reg, z] name⟩
+  | .unary op _ => throw s!"unsupported unary operator {op}"
+  | .bin ">" a b => eval (.bin "<" b a) name
+  | .bin ">=" a b => eval (.bin "<=" b a) name
+  | .bin "!=" a b =>
+    let eq ← eval (.bin "==" a b)
+    let w ← intWidthOf eq.ty
+    let z ← pureOp (.const w 0) []
+    return ⟨eq.ty, ← pureOp (.alu .eq) [eq.reg, z] name⟩
   | .bin op a b =>
     let k ← alu op
     if (← get).opt then
       if let (.lit x,.lit y) := (a,b) then
         return ⟨.u64, ← pureOp (.const .u64 (evalAluOp k .u64 x.toUInt64 y.toUInt64)) [] name⟩
     let x ← eval a; let y ← eval b
-    unless x.ty == y.ty && [.u64,.u32].contains x.ty do throw "expected like-width integers"
+    unless x.ty == y.ty && [.u8,.u16,.u32,.u64].contains x.ty do throw "expected like-width integers"
     return ⟨x.ty, ← pureOp (.alu k) [x.reg,y.reg] name⟩
   | .call "U64" [a] => return ⟨.u64, ← pureOp .toWord [(← eval a).reg] name⟩
   | .call "U32" [a] => return ⟨.u32, ← pureOp (.unop (.trunc .u32)) [(← eval a).reg] name⟩
+  | .call "U16" [a] => return ⟨.u16, ← pureOp (.unop (.trunc .u16)) [(← eval a).reg] name⟩
+  | .call "U8" [a] => return ⟨.u8, ← pureOp (.unop (.trunc .u8)) [(← eval a).reg] name⟩
   | .call "write_stdout" [arg] =>
     let .str text := arg | throw "write_stdout expects string literal"
     writeStdout text name
@@ -377,7 +403,6 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
     return ← statements tail
   checkRail c r
   match c with
-  | .ghost _ => statements tail
   | .bind b e => checkBinding b (← eval e b.1); statements tail
   | .eval (.call f args) =>
     if (← invoke f (← args.mapM (eval ·))).isSome then throw "expected Unit"
@@ -409,7 +434,7 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
       let yes ← statements body
       enter s
       return wrap fs (fork cond yes (← statements other) dead)
-    if dead.isSome then throw "unreachable requires lt_idx"
+    if dead.isSome then throw "unreachable requires check_index"
     let no ← statements other
     enter s
     return wrap fs (fork cond no (← statements body))
@@ -496,7 +521,7 @@ private partial def allocate (size : Ast.Expr) (arms : List Ast.Stmt) : M Tree :
   let ioIn ← s.io.mapM fun (w,_) => do pure (w, ← cr w)
   let topIn ← cr
   enter { s with buf := some (ptr,length), owner := m, cap := memIn, base := some (b,baseIn), io := ioIn, top := topIn }
-  bindVar p ⟨.slice "",ptr⟩
+  bindVar p ⟨.slice "" .u32,ptr⟩
   let someBody ← statements yes
   let fill ← zeroInit ptr length uninit base (s.io.map Prod.snd) s.top memIn
   let succPorts := [(memIn,mem 0 1),(baseIn,baseTy)] ++ (ioIn.toList.map fun (_,d) => (d,.effect .io)) ++ [(topIn,topTy)]
@@ -520,7 +545,8 @@ private def function (id : Nat) (f : Ast.FnDecl) : M (Func × LowerFunc) := do
     let d ← vr x
     regs := regs.push (x,d)
     bindVar x ⟨t,d⟩
-    if let .slice c := t then
+    if let .slice c elemTy := t then
+      unless elemTy == .u32 do throw "M0 slice lowering supports U32 elements"
       if buf.isSome || f.region != some c then throw "expected a single bound slice"
       let n ← vr (x ++ "_len")
       lengths := lengths.push (x,n)
@@ -531,7 +557,7 @@ private def function (id : Nat) (f : Ast.FnDecl) : M (Func × LowerFunc) := do
   let w := fnIo f
   let mut expectedCap : List Ast.Tokens := []
   if let some c := f.region then
-    unless buf.isSome && !m.isEmpty do throw "expected unchanged Mem@region[Unique; U32]"
+    unless buf.isSome && !m.isEmpty do throw "expected unchanged Memory@region[Unique; U32]"
     expectedCap := expectedCap ++ [memDecl c m]
   if !w.isEmpty then
     if m == w then throw "duplicate capability binder"
@@ -542,7 +568,7 @@ private def function (id : Nat) (f : Ast.FnDecl) : M (Func × LowerFunc) := do
     | [x, y] => x ++ [","] ++ y
     | _ => []
   unless f.rail.cap == decl || (!decl.isEmpty && f.rail.cap == decl ++ ["->"] ++ decl) do
-    throw (if f.region.isSome then "expected unchanged Mem@region[Unique; U32]" else "unexpected signature capability")
+    throw (if f.region.isSome then "expected unchanged Memory@region[Unique; U32]" else "unexpected signature capability")
   if f.region.isSome then
     caps := caps ++ [(← cr m, mem 0 1)]
     quant := { forallNoms := ⟨[0],[],[],[],[],[]⟩, forallPos := [0,1] }

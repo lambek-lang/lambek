@@ -1,0 +1,118 @@
+package array_ops
+
+## quotient Bag[T] {
+##     base Sequence[T]
+##     by Permutation[T]
+##     reflexive perm_refl
+##     symmetric perm_symm
+##     transitive perm_trans
+## }
+
+## definition sum_u32(xs: Sequence[U32]) -> Nat {
+##     match xs {
+##         case nil => 0
+##         case cons(h, t) => h.toNat + sum_u32(t)
+##     }
+## }
+
+## definition bag_len[T](b: Bag[T]) -> Nat {
+##     Quotient.lift(fn(xs) => xs.len, length_respects, b)
+## }
+
+## proof bag_len_mk[T](xs: Sequence[T]) {
+##     ensures bag_len(Bag.mk(xs)) == xs.len
+##     show bag_len(Bag.mk(xs)) == xs.len by unfold bag_len
+## }
+
+## proof bag_comm[T](xs: Sequence[T], ys: Sequence[T]) {
+##     ensures Bag.mk(append(xs, ys)) == [append(ys, xs)]
+##     show Bag.mk(append(xs, ys)) == [append(ys, xs)] by Quotient.sound(perm_append_comm(xs, ys))
+## }
+
+pub fn fill_iota(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32]
+    ## requires n.toNat == value(m).len
+    ## ensures value(m).len == old(value(m)).len
+    for j := 0 {  ## invariant j.toNat <= n.toNat && value(m).len == old(value(m)).len
+                  ## decreases n.toNat - j.toNat
+        if j < n {
+            if Some(i) := check_index(j, p) {
+                p[i] = U32(j)  # m
+                continue(j + 1)
+            } else {  ## unreachable by auto
+                return
+            }
+        } else {
+            return
+        }
+    }
+}
+
+pub fn swap_at(p: Slice@c[U32], a: U64, b: U64) -> Unit {  # m: Memory@c[Unique; U32]
+    ## requires a.toNat < value(m).len && b.toNat < value(m).len
+    ## ensures value(m).len == old(value(m)).len
+    if Some(ia) := check_index(a, p) {
+        va := p[ia]  # m
+        if Some(ib) := check_index(b, p) {
+            vb := p[ib]  # m
+            p[ia] = vb  # m
+            p[ib] = va  # m
+            return
+        } else {  ## unreachable by auto
+            return
+        }
+    } else {  ## unreachable by auto
+        return
+    }
+}
+
+pub fn reverse(p: Slice@c[U32], n: U64) -> Unit {  # m: Memory@c[Unique; U32]
+    ## requires n.toNat == value(m).len
+    ## ensures value(m).len == old(value(m)).len
+    for lo := 0, hi := n {  ## invariant lo.toNat <= hi.toNat && hi.toNat <= value(m).len && value(m).len == old(value(m)).len
+                            ## decreases hi.toNat - lo.toNat
+        if lo < hi {
+            hi1 := hi - 1
+            if lo < hi1 {
+                swap_at(p, lo, hi1)  # m
+                continue(lo + 1, hi1)
+            } else {
+                return
+            }
+        } else {
+            return
+        }
+    }
+}
+
+pub fn main() -> U64 {
+    n := 8
+    match alloc_u32_buf(n) {
+    case None =>
+        return 1
+    case Some(p) =>  # b, m
+        fill_iota(p, n)  # m
+        reverse(p, n)  # m
+        if Some(i0) := check_index(0, p) {
+            v0 := p[i0]  # m
+            if Some(i7) := check_index(7, p) {
+                v7 := p[i7]  # m
+                free_u32_buf(p)  # b, m
+                if v0 == U32(7) {
+                    if v7 == U32(0) {
+                        return 0
+                    } else {
+                        return 2
+                    }
+                } else {
+                    return 3
+                }
+            } else {  ## unreachable by auto
+                free_u32_buf(p)  # b, m
+                return 4
+            }
+        } else {  ## unreachable by auto
+            free_u32_buf(p)  # b, m
+            return 5
+        }
+    }
+}

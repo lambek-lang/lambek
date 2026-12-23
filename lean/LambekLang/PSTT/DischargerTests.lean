@@ -31,7 +31,7 @@ private def run (src : String) : Bool := Id.run do
   return true
 
 private def exampleSrc (args p : String) :=
-  "proof test(" ++ args ++ ") { ensures " ++ p ++ " show " ++ p ++ " by auto }"
+  "## proof test(" ++ args ++ ") { ensures " ++ p ++ "; show " ++ p ++ " by auto }"
 
 private def ok (args p : String) := run (exampleSrc args p)
 
@@ -43,22 +43,22 @@ private def bad (args p : String) : Bool := Id.run do
   return e == "auto could not derive the goal"
 
 #guard ok "" "true"
-#guard ok "P: Prop" "P -> P"
-#guard ok "P,Q: Prop" "P && Q -> Q && P"
-#guard ok "P,Q: Prop" "(P && Q) <-> (Q && P)"
-#guard ok "P,Q: Prop" "(P -> Q) && P -> Q"
-#guard ok "P,Q,R: Prop" "(P && Q -> R) -> P -> Q -> R"
-#guard ok "P,Q,R: Prop" "(P || Q -> R) -> Q -> R"
-#guard ok "P,Q: Prop" "(P <-> Q) && Q -> P"
-#guard ok "P,Q: Prop" "P || Q -> Q || P"
-#guard ok "P,Q: Prop" "P && !P -> Q"
-#guard ok "Q: Prop" "false -> Q"
-#guard ok "i,j: Nat" "i == j || i != j"
-#guard ok "a,b: Nat" "a < b && b <= a -> false"
+#guard ok "P: Proposition" "P -> P"
+#guard ok "P: Proposition, Q: Proposition" "P && Q -> Q && P"
+#guard ok "P: Proposition, Q: Proposition" "(P && Q) <-> (Q && P)"
+#guard ok "P: Proposition, Q: Proposition" "(P -> Q) && P -> Q"
+#guard ok "P: Proposition, Q: Proposition, R: Proposition" "(P && Q -> R) -> P -> Q -> R"
+#guard ok "P: Proposition, Q: Proposition, R: Proposition" "(P || Q -> R) -> Q -> R"
+#guard ok "P: Proposition, Q: Proposition" "(P <-> Q) && Q -> P"
+#guard ok "P: Proposition, Q: Proposition" "P || Q -> Q || P"
+#guard ok "P: Proposition, Q: Proposition" "P && !P -> Q"
+#guard ok "Q: Proposition" "false -> Q"
+#guard ok "i: Nat, j: Nat" "i == j || i != j"
+#guard ok "a: Nat, b: Nat" "a < b && b <= a -> false"
 #guard ok "a: Nat" "a < a -> false"
 #guard ok "a: Nat" "a < 0 -> false"
 
-private def abc := "a,b,c: Nat"
+private def abc := "a: Nat, b: Nat, c: Nat"
 #guard ok abc "a < b && b <= c -> a < c"
 #guard ok abc "a <= b && b < c -> a < c"
 #guard ok abc "a <= b && b <= c -> a <= c"
@@ -70,24 +70,29 @@ private def abc := "a,b,c: Nat"
 #guard ok abc "a == b -> a <= b"
 #guard ok "i: Nat" "i < 16 -> i < 32"
 #guard ok "i: U64" "((i + 1) >> 1).toNat == (i + 1).toNat / 2"
-#guard ok "P: Nat -> Prop, a,b: Nat" "a == b && P(a) -> P(b)"
-#guard ok "a,b,c,d,e: Nat" "a <= b && b == c && c < d && d <= e -> a < e"
-#guard ok "a,b,c: U64" "a < b && b <= c -> a < c"
-#guard ok "a,b,c: U32" "a <= b && b < c -> a < c"
+#guard ok "P: Nat -> Proposition, a: Nat, b: Nat" "a == b && P(a) -> P(b)"
+#guard ok "a: Nat, b: Nat, c: Nat, d: Nat, e: Nat" "a <= b && b == c && c < d && d <= e -> a < e"
+#guard ok "a: U64, b: U64, c: U64" "a < b && b <= c -> a < c"
+#guard ok "a: U32, b: U32, c: U32" "a <= b && b < c -> a < c"
 #guard ok abc "a < b -> a + c < b + c"
 #guard ok abc "a <= b -> c + a <= c + b"
-#guard ok "a,b,c,d: Nat" "a <= c && b < d -> a + b < c + d"
-#guard ok "a,b,c,d: Nat" "a <= c && b <= d -> a + b <= c + d"
+#guard ok "a: Nat, b: Nat, c: Nat, d: Nat" "a <= c && b < d -> a + b < c + d"
+#guard ok "a: Nat, b: Nat, c: Nat, d: Nat" "a <= c && b <= d -> a + b <= c + d"
 #guard ok abc "a <= a && 0 <= a"
-#guard ok "j,n: Nat" "j < n -> j + 1 <= n"
-#guard ok "i,n: Nat" "i < n -> i / 2 < n"
-#guard ok "i,k: Nat" "i / k <= i"
-#guard ok "i,k: Nat" "i % k <= i"
-#guard ok "i,k: Nat" "0 < k -> i % k < k"
+#guard ok "j: Nat, n: Nat" "j < n -> j + 1 <= n"
+#guard ok "i: Nat, n: Nat" "i < n -> i / 2 < n"
+#guard ok "i: Nat, k: Nat" "i / k <= i"
+#guard ok "i: Nat, k: Nat" "i % k <= i"
+#guard ok "i: Nat, k: Nat" "0 < k -> i % k < k"
 #guard ok "i: Nat" "0 < i -> i / 2 < i"
-#guard ok "i,n: Nat" "i < n -> (if i < 16 then i else i / 2) < n"
-#guard ok "i,n: Nat" "i < 16 && i < n -> (if i < 16 then i else i / 2) < n"
-#guard ok "lo,hi: Nat" "lo < hi -> lo + (hi - lo) / 2 < hi"
+#guard ok "i: Nat, n: Nat" "i < n -> (if i < 16 then i else i / 2) < n"
+#guard ok "i: Nat, n: Nat" "i < 16 && i < n -> (if i < 16 then i else i / 2) < n"
+#guard ok "lo: Nat, hi: Nat" "lo < hi -> lo + (hi - lo) / 2 < hi"
+-- New zero-axiom word arithmetic + subtraction descent rules!
+#guard ok "lo: U64, hi: U64" "lo.toNat < hi.toNat -> (lo + ((hi - lo) >> U64(1))).toNat < hi.toNat"
+#guard ok "j: U64, n: U64" "j.toNat < n.toNat -> (j + U64(1)).toNat <= n.toNat"
+#guard ok "j: U64, n: U64" "j.toNat < n.toNat -> n.toNat - (j + U64(1)).toNat < n.toNat - j.toNat"
+#guard ok "rem: U64" "!(rem == U64(0)) -> (rem - U64(1)).toNat < rem.toNat"
 
 #guard ok "i: U64" "U32(i >> 1).toNat <= i.toNat"
 #guard ok "i: U64" "(i >> 1).toNat == i.toNat / 2"
@@ -102,70 +107,71 @@ private def abc := "a,b,c: Nat"
 #guard ok "i: Nat" "U64(i).toNat <= i"
 #guard ok "i: Nat" "i < 4294967296 -> U32(i).toNat == i"
 #guard ok "i: Nat" "i < 18446744073709551616 -> U64(i).toNat == i"
-#guard ok "i,k: U64" "(i / k).toNat <= i.toNat"
-#guard ok "i,k: U32" "(i / k).toNat <= i.toNat"
+#guard ok "i: U64, k: U64" "(i / k).toNat <= i.toNat"
+#guard ok "i: U32, k: U32" "(i / k).toNat <= i.toNat"
 
-private def valid := "spec prop ValidForest(xs: Seq[U32]): Prop :=
-    forall i: Nat, i < xs.len -> xs[i].toNat < xs.len
+private def valid := "## proposition ValidForest(xs: Sequence[U32]) {
+##     forall (i: Nat) i < xs.len -> xs[i].toNat < xs.len
+## }
 "
-#guard run (valid ++ "proof step(xs: Seq[U32], cur: U64) {
-    requires ValidForest(xs) && cur.toNat < xs.len
-    ensures xs[cur.toNat].toNat < xs.len
-    show xs[cur.toNat].toNat < xs.len by auto
-}")
-#guard run (valid ++ "proof fill_forest(xs: Seq[U32], j: Nat, v: U32) {
-    requires ValidForest(xs)
-    requires j < xs.len
-    requires v.toNat < xs.len
-    ensures ValidForest(xs.set(j,v))
-    show ValidForest(xs.set(j,v)) by auto
-}")
+#guard run (valid ++ "## proof step(xs: Sequence[U32], cur: U64) {
+##     requires ValidForest(xs) && cur.toNat < xs.len
+##     ensures xs[cur.toNat].toNat < xs.len
+##     show xs[cur.toNat].toNat < xs.len by auto
+## }")
+#guard run (valid ++ "## proof fill_forest(xs: Sequence[U32], j: Nat, v: U32) {
+##     requires ValidForest(xs)
+##     requires j < xs.len
+##     requires v.toNat < xs.len
+##     ensures ValidForest(xs.set(j, v))
+##     show ValidForest(xs.set(j, v)) by auto
+## }")
 
-#guard ok "f: Nat -> Nat, a,b: Nat" "a == b -> f(a) == f(b)"
-#guard ok "xs: Seq[Nat], i,v: Nat" "i < xs.len -> xs.set(i,v)[i] == v"
-#guard ok "xs: Seq[Nat], i,j,v: Nat" "i != j -> xs.set(i,v)[j] == xs[j]"
-#guard ok "xs: Seq[U64], i: Nat, v: U64" "i < xs.len -> xs.set(i,v)[i] == v"
-#guard ok "xs: Seq[U64], i,j: Nat, v: U64" "j != i -> xs.set(i,v)[j] == xs[j]"
-#guard ok "xs: Seq[U32], i: Nat, v: U32" "xs.set(i,v).len == xs.len"
-#guard ok "xs,ys: Seq[Nat]" "append(xs,ys).len == xs.len + ys.len"
-#guard ok "xs: Seq[Nat]" "xs == append(nil,xs)"
-#guard ok "xs: Seq[Nat]" "append(xs,nil) == xs"
-#guard ok "xs,ys,zs: Seq[Nat]" "append(append(xs,ys),zs) == append(xs,append(ys,zs))"
-#guard run "proof read[T](xs: Seq[T], i: Nat, v: T) {
-    requires i < xs.len
-    ensures xs.set(i,v).get?(i) == Some(v)
-    show xs.set(i,v).get?(i) == Some(v) by auto
-}"
-#guard run "proof other[T](xs: Seq[T], i,j: Nat, v: T) {
-    requires i != j
-    ensures xs.set(i,v).get?(j) == xs.get?(j)
-    show xs.set(i,v).get?(j) == xs.get?(j) by auto
-}"
+#guard ok "f: Nat -> Nat, a: Nat, b: Nat" "a == b -> f(a) == f(b)"
+#guard ok "xs: Sequence[Nat], i: Nat, v: Nat" "i < xs.len -> xs.set(i, v)[i] == v"
+#guard ok "xs: Sequence[Nat], i: Nat, j: Nat, v: Nat" "i != j -> xs.set(i, v)[j] == xs[j]"
+#guard ok "xs: Sequence[U64], i: Nat, v: U64" "i < xs.len -> xs.set(i, v)[i] == v"
+#guard ok "xs: Sequence[U64], i: Nat, j: Nat, v: U64" "j != i -> xs.set(i, v)[j] == xs[j]"
+#guard ok "xs: Sequence[U32], i: Nat, v: U32" "xs.set(i, v).len == xs.len"
+#guard ok "xs: Sequence[Nat], ys: Sequence[Nat]" "append(xs, ys).len == xs.len + ys.len"
+#guard ok "xs: Sequence[Nat]" "xs == append(nil, xs)"
+#guard ok "xs: Sequence[Nat]" "append(xs, nil) == xs"
+#guard ok "xs: Sequence[Nat], ys: Sequence[Nat], zs: Sequence[Nat]" "append(append(xs, ys), zs) == append(xs, append(ys, zs))"
+#guard run "## proof read[T](xs: Sequence[T], i: Nat, v: T) {
+##     requires i < xs.len
+##     ensures xs.set(i, v).get?(i) == Some(v)
+##     show xs.set(i, v).get?(i) == Some(v) by auto
+## }"
+#guard run "## proof other[T](xs: Sequence[T], i: Nat, j: Nat, v: T) {
+##     requires i != j
+##     ensures xs.set(i, v).get?(j) == xs.get?(j)
+##     show xs.set(i, v).get?(j) == xs.get?(j) by auto
+## }"
 
-#guard run "proof bound(i,n: Nat) {
-    requires h: i < n
-    ensures i + 1 <= n
-    assert 0 <= i
-    show i + 1 <= n by auto
-}
-proof reuse(i,n: Nat) {
-    requires h: i < n
-    ensures i + 1 <= n
-    show i + 1 <= n by bound(i,n,h)
-}"
-#guard run "proof step(n: Nat) { ensures 0 <= n
-    induction n {
-        case 0 => show 0 <= 0 by auto
-        case succ(k, ih) => show 0 <= succ(k) by auto
-    }
-}"
-#guard bad "i,n: Nat" "i < n -> (i << 1) < n"
+#guard run "## proof bound(i: Nat, n: Nat) {
+##     requires h: i < n
+##     ensures i + 1 <= n
+##     assert 0 <= i
+##     show i + 1 <= n by auto
+## }
+## proof reuse(i: Nat, n: Nat) {
+##     requires h: i < n
+##     ensures i + 1 <= n
+##     show i + 1 <= n by bound(i, n, h)
+## }"
+#guard run "## proof step(n: Nat) { ensures 0 <= n
+##     induction n {
+##         case 0 => show 0 <= 0 by auto
+##         case succ(k, ih) => show 0 <= succ(k) by auto
+##     }
+## }"
+#guard bad "i: Nat, n: Nat" "i < n -> (i << 1) < n"
 #guard bad "i: U64" "U32(i << 1).toNat <= i.toNat"
-#guard bad "lo,hi: Nat" "lo <= hi -> lo + (hi - lo) / 2 < hi"
-#guard bad "a,b: Nat" "a <= b -> b <= a"
-#guard bad "P,Q: Prop" "P || Q -> P"
-#guard bad "P: Prop" "P || !P"
-#guard bad "xs: Seq[Nat], i,v: Nat" "xs.set(i,v)[i] == v"
+#guard bad "lo: Nat, hi: Nat" "lo <= hi -> lo + (hi - lo) / 2 < hi"
+#guard bad "a: Nat, b: Nat" "a <= b -> b <= a"
+#guard bad "P: Proposition, Q: Proposition" "P || Q -> P"
+#guard bad "P: Proposition" "P || !P"
+#guard bad "xs: Sequence[Nat], i: Nat, v: Nat" "xs.set(i, v)[i] == v"
 #guard bad "x: Nat" "U32(x).toNat == x"
 
 -- Inspect the certificate too. A positive replay must include the actual
@@ -192,18 +198,18 @@ private def uses (src : String) (names : List String) : Bool := Id.run do
     if !used.contains n then return false
   return true
 
-#guard uses (exampleSrc "i,n: Nat" "i < n -> (if i < 16 then i else i / 2) < n")
-  ["split","positive","negative","subst","Nat.div_lt_of_lt"]
-#guard uses (valid ++ exampleSrc "xs: Seq[U32], j: Nat, v: U32"
-  "ValidForest(xs) && j < xs.len && v.toNat < xs.len -> ValidForest(xs.set(j,v))")
-  ["split","Seq.index_set_eq_u32","Seq.index_set_ne_u32","Seq.length_set"]
-#guard uses (exampleSrc "lo,hi: Nat" "lo < hi -> lo + (hi - lo) / 2 < hi") ["Nat.bsearch_mid"]
+#guard uses (exampleSrc "i: Nat, n: Nat" "i < n -> (if i < 16 then i else i / 2) < n")
+  ["split", "positive", "negative", "subst", "Nat.div_lt_of_lt"]
+#guard uses (valid ++ exampleSrc "xs: Sequence[U32], j: Nat, v: U32"
+  "ValidForest(xs) && j < xs.len && v.toNat < xs.len -> ValidForest(xs.set(j, v))")
+  ["split", "Seq.index_set_eq_u32", "Seq.index_set_ne_u32", "Seq.length_set"]
+#guard uses (exampleSrc "lo: Nat, hi: Nat" "lo < hi -> lo + (hi - lo) / 2 < hi") ["Nat.bsearch_mid"]
 
 -- The allRange binder shadows #v0 only in the body, even when its bound
 -- is itself #v0. Check the translation against an independent statement.
 #guard Id.run do
   let vc : LambekProof.ArithVC :=
-    ⟨[.lt (.var 0) (.const 16)],.allRange 0 (.var 0) (.lt (.var 0) (.const 16))⟩
+    ⟨[.lt (.var 0) (.const 16)], .allRange 0 (.var 0) (.lt (.var 0) (.const 16))⟩
   let n := Term.var "n" .nat
   let i := Term.var "i" .nat
   let limit := Term.mk (.lit 16) (.val .nat) []
@@ -214,7 +220,7 @@ private def uses (src : String) (names : List String) : Bool := Id.run do
 
 #guard Id.run do
   let vc : LambekProof.ArithVC :=
-    ⟨[.lt (.var 0) (.var 1)],.lt (.u32Trunc (.mul (.var 0) (.const 2))) (.var 1)⟩
+    ⟨[.lt (.var 0) (.var 1)], .lt (.u32Trunc (.mul (.var 0) (.const 2))) (.var 1)⟩
   let p := Discharger.arithGoal vc
   if (Check.formula {} p).toOption.isNone then return false
   if (Check.checkClosed {} (prove p .byAutoPlaceholder)).toOption.isSome then return false

@@ -14,6 +14,37 @@ private partial def typeExpr (minPrec := 0) : P GhostTy := do
   if minPrec <= 1 && (← eat "->") then t := .arrow t (← typeExpr 1)
   return t
 
+private partial def pattern : P Pattern := do
+  if (← peek) == "[" then return .quot (← between "[" "]" pattern)
+  if let some n := (← peek).toNat? then discard pop; return .lit n
+  let x ← name
+  let ps ← if (← peek) == "(" then args pattern else pure []
+  return .ctor x ps
+
+private def isParenBinder : P Bool := do
+  skipNL
+  match ← get with
+  | "(" :: x :: ":" :: _ => return (ident x).isOk
+  | _ => return false
+
+/-- Parse quantifier binders: either one or more `(x: T)` groups (allowing one-liners),
+    or a single unparenthesized `x: T` terminated by a newline. -/
+private def quantBinders : P (List (String × GhostTy)) := do
+  if ← isParenBinder then
+    let mut bs := #[]
+    while ← isParenBinder do
+      need "("
+      let x ← namedBinder
+      let t ← typeExpr 0
+      need ")"
+      bs := bs.push (x, t)
+    return bs.toList
+  let x ← namedBinder
+  let t ← typeExpr 0
+  unless ← eatNL do throw "expected newline or (name: Type) after quantifier binder"
+  return [(x, t)]
+
+mutual
 partial def term (minPrec := 0) : P GhostExpr := do
   let mut e : GhostExpr ← match ← peek with
     | "(" => between "(" ")" (term 0)
@@ -23,17 +54,32 @@ partial def term (minPrec := 0) : P GhostExpr := do
       let c ← need "if" *> term 0
       let yes ← need "then" *> term 0
       pure (.ite c yes (← need "else" *> term 0))
+    | "match" => do
+      need "match"
+      let scrut ← term 0
+      let arms ← between "{" "}" do
+        let mut xs := #[]
+        while ← eat "case" do
+          let p ← pattern
+          need "=>"
+          let b ← term 0
+          xs := xs.push (p, b)
+        if xs.isEmpty then throw "expected at least one match case"
+        return xs.toList
+      pure (.cases scrut arms)
     | "fn" => do
       let xs ← need "fn" *> args name
       pure (.lam xs (← need "=>" *> term 0))
     | "forall" | "exists" => do
       let all := (← pop) == "forall"
-      pure (.quant all (← namedBinder) (← typeExpr) (← need "," *> term 0))
+      let bs ← quantBinders
+      let body ← term 0
+      pure (bs.foldr (fun (x, t) acc => .quant all x t acc) body)
     | "result" => do need "result"; pure (.result)
-    | "val" | "put" | "old" => do
+    | "value" | "put" | "old" => do
       match ← pop, ← args (term 0) with
-      | "val", [c] => pure (.val c none)
-      | "val", [c,x] => pure (.val c (some x))
+      | "value", [c] => pure (.val c none)
+      | "value", [c, x] => pure (.val c (some x))
       | "put", [w] => pure (.put w)
       | "old", [x] => pure (.old x)
       | op, _ => throw s!"invalid arguments to {op}"
@@ -54,6 +100,7 @@ partial def term (minPrec := 0) : P GhostExpr := do
       discard pop
       e := .binary op e (← term (if p <= 2 then p else p+1))
   return e
+end
 
 def contract : P Contract := do
   let mut req := #[]
@@ -64,41 +111,34 @@ def contract : P Contract := do
   while ← eat "ensures" do
     ens := ens.push (← term)
     discard (eat ";")
-  return ⟨req.toList,ens.toList⟩
+  return ⟨req.toList, ens.toList⟩
 
 private def justification : P Justification := do
   need "by"
   match ← peek with
   | "auto" => need "auto"; return .auto
   | "decide" => need "decide"; return .decide
-  | "refl" => need "refl"; return .refl
+  | "reflexivity" => need "reflexivity"; return .refl
   | "unfold" => need "unfold"; return .unfold (← name)
-  | "symm" => need "symm"; return .symm (← between "(" ")" (term 0))
-  | "ext" =>
-    need "ext"
+  | "symmetry" => need "symmetry"; return .symm (← between "(" ")" (term 0))
+  | "extensionality" =>
+    need "extensionality"
     let pf ← if (← peek) == "(" then some <$> between "(" ")" (term 0) else pure none
     return .ext pf
-  | "rw" =>
-    need "rw"
+  | "rewrite" =>
+    need "rewrite"
     return .rw (← between "[" "]" (many1 do return (← eat "<-", ← term)))
   | _ =>
     let e ← term 9
     unless e matches .var _ | .app .. | .field .. do throw "expected hypothesis or lemma"
     return .exact e
 
-private partial def pattern : P Pattern := do
-  if (← peek) == "[" then return .quot (← between "[" "]" pattern)
-  if let some n := (← peek).toNat? then discard pop; return .lit n
-  let x ← name
-  let ps ← if (← peek) == "(" then args pattern else pure []
-  return .ctor x ps
-
 private def calculation : P ProofStep := do
   need "{"
-  let .binary op lhs rhs ← term | throw "expected initial calc relation"
-  let relations := ["==","<=","<","->","<->"]
-  unless relations.contains op do throw "invalid calc relation"
-  let mut links := #[(op,rhs,← justification)]
+  let .binary op lhs rhs ← term | throw "expected initial chain relation"
+  let relations := ["==", "<=", "<", "->", "<->"]
+  unless relations.contains op do throw "invalid chain relation"
+  let mut links := #[(op, rhs, ← justification)]
   discard (eat ";")
   while relations.contains (← peek) do
     links := links.push (← pop, ← term, ← justification)
@@ -109,7 +149,7 @@ private def calculation : P ProofStep := do
 mutual
 private partial def steps : P (List ProofStep) := do
   let mut xs := #[]
-  while !["case","}"].contains (← peek) do
+  while !["case", "}"].contains (← peek) do
     let step : ProofStep ← match ← pop with
       | "have" => do pure (.haveFact (← namedBinder) (← term) (← justification))
       | "assert" => do pure (.assert (← term))
@@ -128,7 +168,7 @@ private partial def steps : P (List ProofStep) := do
         let x ← name
         let ys ← if ← eat "generalizing" then many1 name else pure []
         pure (.induction x ys (← casesBlock))
-      | "calc" => calculation
+      | "chain" => calculation
       | t => throw s!"expected proof step, got {t}"
     xs := xs.push step
     discard (eat ";")
@@ -153,63 +193,121 @@ private def proofBody : P ProofBody := do
   discard (eat ";")
   return .external prover sym
 
+private def unpackedParams : P GhostParams :=
+  args do
+    let x ← namedBinder
+    let t ← typeExpr 0
+    return (x, t)
+
+private def enumCtors : P (List (String × List GhostTy)) :=
+  between "{" "}" do
+    let mut cs := #[]
+    while (← peek) != "}" do
+      let ctor ← name
+      let fields ← if (← peek) == "(" then args (typeExpr 0) else pure []
+      cs := cs.push (ctor, fields)
+      discard (eat ",")
+    return cs.toList
+
+private def quotBody : P (GhostTy × GhostTy × QuotEquiv) :=
+  between "{" "}" do
+    need "base"
+    let base ← typeExpr 0
+    discard (eat ";")
+    need "by"
+    let rel ← typeExpr 0
+    discard (eat ";")
+    let eq ← if ← eat "equivalence" then
+        QuotEquiv.bundle <$> name
+      else
+        need "reflexive"
+        let r ← name
+        discard (eat ";")
+        need "symmetric"
+        let s ← name
+        discard (eat ";")
+        need "transitive"
+        let t ← name
+        pure (.laws r s t)
+    discard (eat ";")
+    return (base, rel, eq)
+
 def declaration : P SpecDecl := do
   let pub ← eat "pub"
-  let kind ← if ← eat "proof" then pure "proof" else need "spec" *> pop
-  let large := kind == "large"
-  if large then need "prop"
-  let h : GhostHeader := ⟨pub,← name,← typeParams⟩
-  if kind == "type" then return .typeAlias h (← definitionBody (typeExpr 0))
-  if kind == "quot" then
-    let base ← need ":=" *> typeExpr 0
-    let rel ← need "/" *> typeExpr 0
-    let mut equiv := none
-    if ← eat "{" then
-      equiv := some (← need "proof" *> need "equiv" *> need ":=" *> term 0 <* need "}")
-    return .quot h base rel equiv
-  let groups ← args do
-    let ns ← many1 name <* need ":"
-    let t ← typeExpr
-    return ns.map (·,t)
-  let ps := groups.flatten
-  match kind with
-  | "proof" =>
+  let large ← eat "large"
+  let kind ← pop
+  let h : GhostHeader := ⟨pub, ← name, ← typeParams⟩
+  match large, kind with
+  | false, "enum" =>
+    unless h.typeParams.isEmpty do throw "enum type parameters are not yet supported"
+    return .enumDecl h (← enumCtors)
+  | _, "type" =>
+    return .typeAlias h large (← between "{" "}" (typeExpr 0))
+  | false, "quotient" =>
+    let (base, rel, eq) ← quotBody
+    return .quot h base rel eq
+  | _, "proposition" =>
+    let ps ← if (← peek) == "(" then unpackedParams else pure []
+    return .prop h ps large (← between "{" "}" (term 0))
+  | false, "definition" =>
+    let ps ← if (← peek) == "(" then unpackedParams else pure []
+    need "->"
+    let ret ← typeExpr 0
+    return .func h ps ret (← between "{" "}" (term 0))
+  | false, "proof" =>
+    let ps ← if (← peek) == "(" then unpackedParams else pure []
     return .proof h ps (← need "{" *> contract) (← proofBody <* need "}")
-  | "prop" | "large" =>
-    if ← eat ":" then need "Prop"
-    return .prop h ps large (← definitionBody (term 0))
-  | "func" =>
-    unless ← eat ":" do need "->"
-    return .func h ps (← typeExpr) (← definitionBody (term 0))
-  | _ => throw s!"unknown spec declaration {kind}"
+  | true, _ => throw s!"large only applies to type or proposition, got {kind}"
+  | false, _ => throw s!"unknown ghost declaration {kind}"
 
-private def annotations (c : Cmd) : P (List Annotation) := do
+private def fnAnnotations : P (List Annotation) := do
+  let mut xs := #[]
+  while (← peek) != "" do
+    match ← pop with
+    | "requires" => xs := xs.push (.requires (← label) (← term 0))
+    | "ensures" => xs := xs.push (.ensures (← term 0))
+    | k => throw s!"expected requires or ensures on fn rail, got {k}"
+    discard (eat ";")
+  return xs.toList
+
+private def stmtAnnotations (c : Cmd) : P (List Annotation) := do
   if ← eat "unreachable" then
     unless c == .otherwise do throw "unreachable requires else"
     need "by"
-    let x ← name
-    return [.unreachable (if x == "auto" then .auto else .named x)]
+    if ← eat "auto" then return [.unreachable .auto]
+    let e ← term 9
+    unless e matches .var _ | .app .. | .field .. do throw "expected hypothesis or lemma"
+    return [.unreachable (.proof e)]
   let mut xs := #[]
   while (← peek) != "" do
     unless c matches .loop _ do throw "expected loop for invariant or decreases"
     match ← pop with
-    | "invariant" => xs := xs.push (.invariant (← term))
-    | "decreases" => xs := xs.push (.decreases (← term))
+    | "invariant" => xs := xs.push (.invariant (← term 0))
+    | "decreases" => xs := xs.push (.decreases (← term 0))
     | _ => throw "expected invariant or decreases"
     discard (eat ";")
   return xs.toList
 
+def fnRail (r : RailTokens) : Result Rail := do
+  return ⟨r.cap, ← run fnAnnotations r.spec⟩
+
 def rail (c : Cmd) (r : RailTokens) : Result Rail := do
-  return ⟨r.cap, ← run (annotations c) r.spec⟩
+  return ⟨r.cap, ← run (stmtAnnotations c) r.spec⟩
+
 end Ghost
 
-private def ty : Tokens → Result Ty
-  | ["U64"] => pure .u64 | ["U32"] => pure .u32 | ["Unit"] => pure .unit
+private partial def ty : Tokens → Result Ty
+  | ["U8"] => pure .u8 | ["U16"] => pure .u16 | ["U32"] => pure .u32 | ["U64"] => pure .u64
+  | ["Bool"] => pure .bool | ["Unit"] => pure .unit
   | [x] => do return .named (← ident x)
-  | [s,"[","U32","]"] => do
-    unless s.startsWith "Slice@" do throw "expected Slice@region"
-    return .slice (← ident (s.drop 6).toString)
-  | ["Idx","[",p,"]"] => do return .idx (← ident p)
+  | s :: "[" :: rest => do
+    unless rest.getLast? == some "]" do throw s!"invalid type {s :: "[" :: rest}"
+    let inner := rest.dropLast
+    if s == "Index" then
+      let [p] := inner | throw s!"invalid Index type {inner}"
+      return .idx (← ident p)
+    unless s.startsWith "Slice@" do throw s!"expected Slice@region, got {s}"
+    return .slice (← ident (s.drop 6).toString) (← ty inner)
   | ts => throw s!"invalid type {ts}"
 
 private def binding : Tokens → Result Binding
@@ -217,18 +315,18 @@ private def binding : Tokens → Result Binding
   | x :: ":" :: ts => do return (← ident x, some (← ty ts))
   | ts => throw s!"invalid binding {ts}"
 
+/-- Unpacked parameter list: every parameter must declare its own type. -/
 private def params (ts : Tokens) : Result (List (String × Ty)) := do
-  let mut out := #[]
-  let mut pending := #[]
   if ts.isEmpty then return []
-  for group in ts.splitOn "," do
-    let (x,t) ← binding group
-    pending := pending.push x
-    if let some a := t then
-      out := out ++ pending.map (·, a)
-      pending := #[]
-  unless pending.isEmpty do throw "missing parameter type"
-  return out.toList
+  (comma ts).mapM fun group => do
+    let (x, some t) ← binding group | throw s!"missing parameter type in {group}"
+    return (x, t)
+
+private def regionParams (ts : Tokens) : Result (List String) := do
+  if ts.isEmpty then return []
+  (comma ts).mapM fun
+    | [r, ":", "Region"] => ident r
+    | group => throw s!"expected name: Region, got {group}"
 
 private def unescapeChars : List Char → Result (List Char)
   | [] => pure []
@@ -249,18 +347,24 @@ private def unescapeString (tok : String) : Result String := do
   return String.ofList (← unescapeChars inner.toList)
 
 partial def expr (ts : Tokens) : Result Expr := do
-  for ops in [["==","<","<="],[">>"],["+","-"],["*"]] do
+  for ops in [["==", "!=", "<", "<=", ">", ">="], ["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]] do
     if let r :: [op] :: left@(_ :: _) := (splitAtTop ts ops).reverse then
       return .bin op (← expr left.reverse.flatten) (← expr r)
   match ts with
   | [x] =>
+    if x == "true" then return .boolLit true
+    if x == "false" then return .boolLit false
     if x.startsWith "\"" && x.endsWith "\"" && x.length >= 2 then
       return .str (← unescapeString x)
     if let some n := x.toNat? then
       if n >= 2^64 then throw "integer exceeds U64"
       return .lit n
     return .var (← ident x)
-  | [p,"[",i,"]"] | ["slice_get","[","U32","]","(",p,",",i,")"] =>
+  | "!" :: rest => return .unary "!" (← expr rest)
+  | [p, "[", i, "]"] => return .get (← ident p) (← ident i)
+  | "slice_get" :: "[" :: _ :: "]" :: "(" :: rest =>
+    unless rest.getLast? == some ")" do throw "expected )"
+    let [[p], [i]] := comma rest.dropLast | throw "expected slice_get[T](p, i)"
     return .get (← ident p) (← ident i)
   | "(" :: rest => if rest.getLast? == some ")" then expr rest.dropLast else throw "expected )"
   | f :: "(" :: rest =>
@@ -269,13 +373,10 @@ partial def expr (ts : Tokens) : Result Expr := do
   | _ => throw s!"expected expression, got {ts}"
 
 private def loopArgs (ts : Tokens) : Result (List (Binding × Expr)) := do
-  if let [lhs,rhs] := ts.splitOn ":=" then
-    let bs ← (comma lhs).mapM binding
-    let es ← (comma rhs).mapM expr
-    unless bs.length == es.length && !bs.isEmpty do throw "loop arity"
-    return bs.zip es
-  (comma ts).mapM fun group => do
-    let [lhs,rhs] := group.splitOn "=" | throw "expected loop initializer"
+  let groups := comma ts
+  if groups.isEmpty then throw "expected loop initializer"
+  groups.mapM fun group => do
+    let [lhs, rhs] := group.splitOn ":=" | throw "expected loop binding name := expr"
     return (← binding lhs, ← expr rhs)
 
 private def command (ts : Tokens) : Result Cmd := do
@@ -285,20 +386,20 @@ private def command (ts : Tokens) : Result Cmd := do
     | "for" :: rest => return .loop (← loopArgs rest)
     | "match" :: rest => return .inspect (← expr rest)
     | "if" :: "Some" :: "(" :: rest =>
-      let [pat,rhs] := rest.splitOn ":=" | throw "expected Some(i) := lt_idx(cur, p)"
+      let [pat, rhs] := rest.splitOn ":=" | throw "expected Some(i) := check_index(cur, p)"
       unless pat.getLast? == some ")" do throw "expected )"
-      let .call "lt_idx" [cur,.var p] ← expr rhs | throw "expected lt_idx(cur, p)"
+      let .call "check_index" [cur, .var p] ← expr rhs | throw "expected check_index(cur, p)"
       return .narrow (← binding pat.dropLast) cur p
     | "if" :: rest => return .test (← expr rest)
     | _ => throw s!"invalid block {ts}"
   match ts with
-  | ["case","None","=>"] => return .arm none
-  | ["case","Some","(",p,")","=>"] => return .arm (some (← ident p))
+  | ["case", "None", "=>"] => return .arm none
+  | ["case", "Some", "(", p, ")", "=>"] => return .arm (some (← ident p))
   | ["return"] => return .ret none
   | "return" :: rest => return .ret (some (← expr rest))
   | p :: "[" :: i :: "]" :: "=" :: rest => return .store (← ident p) (← ident i) (← expr rest)
   | _ =>
-    if let [lhs,rhs] := ts.splitOn ":=" then return .bind (← binding lhs) (← expr rhs)
+    if let [lhs, rhs] := ts.splitOn ":=" then return .bind (← binding lhs) (← expr rhs)
     let e ← expr ts
     if let .call "continue" args := e then return .next args
     return .eval e
@@ -308,25 +409,43 @@ partial def block (ls : List Line) (arm := false) : Result (List Stmt × List Li
   let mut xs := #[]
   repeat
     let l :: tail := rest | throw "missing }"
-    if arm && ["case","}"].contains (l.code.headD "") then return (xs.toList,rest)
+    if l.topGhost then throw "unexpected top-level ## inside block"
+    if arm && ["case", "}"].contains (l.code.headD "") then return (xs.toList, rest)
     rest := tail
-    if l.ghost then
-      let spec ← Ghost.run (Ghost.need "spec" *> Ghost.between "{" "}" Ghost.contract) l.code
-      xs := xs.push (.node (.ghost spec) {} [])
-      continue
     if l.code == ["}"] then
       if l.rail != {} then throw "unexpected rail after }"
-      return (xs.toList,tail)
+      return (xs.toList, tail)
     let c ← command l.code
     let isArm := l.code.head? == some "case"
-    let (body,next) ← if isArm || l.code.getLast? == some "{" then block tail isArm else pure ([],tail)
+    let (body, next) ← if isArm || l.code.getLast? == some "{" then block tail isArm else pure ([], tail)
     xs := xs.push (.node c (← Ghost.rail c l.rail) body)
     rest := next
   throw "unfinished block"
 
+/-- Collect one complete braced top-level `##` ghost declaration. -/
+private def takeGhostDecl (ls : List Line) : Result (Tokens × List Line) := do
+  let mut rest := ls
+  let mut acc : Array String := #[]
+  let mut depth : Int := 0
+  let mut opened := false
+  while !rest.isEmpty do
+    let l :: tail := rest | break
+    if !l.topGhost then break
+    rest := tail
+    if !acc.isEmpty then acc := acc.push "\n"
+    for t in l.rail.spec do
+      acc := acc.push t
+      if t == "{" then depth := depth + 1; opened := true
+      else if t == "}" then
+        depth := depth - 1
+        if depth < 0 then throw "unmatched } in ## declaration"
+    if opened && depth == 0 then
+      return (acc.toList, rest)
+  throw "unclosed ## declaration (expected { ... })"
+
 def parse (src : String) (explicit := false) : Result Ast.Module := do
   let l :: ls ← rows (← lex src) | throw "missing package"
-  let ["package",pkg] := l.code | throw "expected package"
+  let ["package", pkg] := l.code | throw "expected package"
   discard <| (pkg.splitOn ".").mapM ident
   if l.rail != {} then throw "unexpected package rail"
   let mut fs := #[]
@@ -334,32 +453,40 @@ def parse (src : String) (explicit := false) : Result Ast.Module := do
   let mut rest := ls
   while !rest.isEmpty do
     let l :: tail := rest | throw "expected declaration"
+    if l.topGhost then
+      let (toks, next) ← takeGhostDecl rest
+      specs := specs.push (← Ghost.run Ghost.declaration toks)
+      rest := next
+      continue
     rest := tail
-    if l.ghost then specs := specs.push (← Ghost.run Ghost.declaration l.code); continue
     let pub := l.code.head? == some "pub"
-    let "func" :: name :: ts := l.code.drop (if pub then 1 else 0) | throw s!"expected function {l.code}"
-    let (region,ts) ← match ts with
-      | "[" :: r :: "]" :: rs => do
-        unless r.startsWith "'" do throw "expected region binder"
-        pure (some (← ident (r.drop 1).toString),rs)
-      | _ => pure (none,ts)
+    let "fn" :: name :: ts := l.code.drop (if pub then 1 else 0) | throw s!"expected fn {l.code}"
+    let (regions, ts) ← match ts with
+      | "[" :: rs => do
+        let (regToks, "]" :: after) := rs.span (· != "]") | throw "expected ]"
+        pure (← regionParams regToks, after)
+      | _ => pure ([], ts)
     let "(" :: ts := ts | throw "expected ("
-    let [args,res] := ts.splitOn ")" | throw "expected )"
+    let (args, ")" :: res) := ts.span (· != ")") | throw "expected )"
     let results ← match res with
       | ["{"] => pure []
       | "->" :: ts => do
         unless ts.getLast? == some "{" do throw "expected { after result type"
-        ts.dropLast.splitOn "," |>.mapM ty
+        let retToks := ts.dropLast
+        if retToks.isEmpty then throw "expected result type after ->"
+        (comma retToks).mapM ty
       | _ => throw "expected -> or { after )"
-    unless l.rail.spec.isEmpty do throw "expected spec block inside function"
-    if explicit && !args.isEmpty && (comma args).any (!·.contains ":") then throw "grouped parameters in .lbkc"
-    let (body,next) ← block tail
-    fs := fs.push ⟨pub, ← ident name, region, ← params args, results, { cap := l.rail.cap }, body⟩
+    let rail ← Ghost.fnRail l.rail
+    let (body, next) ← block tail
+    let fn : FnDecl := ⟨pub, ← ident name, regions, ← params args, results, rail, body⟩
+    if explicit && fn.regions.isEmpty && !fn.effectiveRegions.isEmpty then
+      throw "elided region binder in .lbkc"
+    fs := fs.push fn
     rest := next
-  return ⟨pkg,specs.toList,fs.toList⟩
+  return ⟨pkg, specs.toList, fs.toList⟩
 
 private def runtimeTokens (s : String) : Result Tokens := do
-  return (← lex s).flatMap fun l => if l.ghost then [] else l.code
+  return (← lex s).flatMap (·.code)
 
 def checkErasure (src : String) : Result Unit := do
   let m ← parse src

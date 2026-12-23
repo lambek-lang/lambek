@@ -39,12 +39,14 @@ theorem nonempty (T : Type) (xs ys : List T) (h : List.Perm xs ys) :
     (xs.length = 0 → False) = (ys.length = 0 → False) :=
   congrArg (fun n => n = 0 → False) (length T xs ys h)
 
--- The existing build-time serializer closes these proofs over Init and
--- rejects any additional logical assumptions in the permutation slice.
-def permSlice : ByteArray := psttSlice%[LambekLang.PSTT.Quot.commute, List.Perm.append,
+def permSlice : ByteArray := psttSlice%[List.Perm.refl, List.Perm.symm, List.Perm.trans,
+  LambekLang.PSTT.Quot.commute, List.Perm.append,
   LambekLang.PSTT.Quot.length, LambekLang.PSTT.Quot.nonempty]
 def primitiveSlice : ByteArray := psttSlice%[Quot]
 def soundSlice : ByteArray := psttSlice%[Quot, Quot.sound]
 def exactSlice : ByteArray := psttSlice%[Quot, propext, LambekLang.PSTT.Quot.effective]
+def binarySlice : ByteArray := psttSlice%[Quot, Quot.sound, LambekLang.PSTT.Support.funExt]
+def constructiveFullSlice : ByteArray :=
+  psttSlice%[propext, Quot, Quot.sound, LambekLang.PSTT.Quot.effective, LambekLang.PSTT.Support.funExt]
 
 end LambekLang.PSTT.Quot

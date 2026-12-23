@@ -72,9 +72,16 @@ private def imports : List Name :=
    `Decidable.byCases, `instDecidableAnd, `instDecidableOr, `instDecidableNot,
    `forall_prop_decidable, `Nat.le_trans, `Nat.lt_trans, `Nat.le_succ, `Nat.not_lt_zero,
    `Nat.le_refl, `Nat.zero_le, `Nat.succ_sub_succ_eq_sub, `Nat.decLt, `Nat.decLe, `Nat.decEq,
-   `Nat.shiftLeft, `Nat.shiftRight, `Nat.mod_lt, `Int.decLe, `Int.decLt, `Int.ediv, `Int.tdiv, `Int.mul,
+   `Nat.lt_of_le_of_lt, `Nat.lt_of_lt_of_le, `Nat.le_add_right, `Nat.le_add_left,
+   `Nat.not_lt_of_le, `Nat.sub_le, `Nat.add_comm, `Nat.add_assoc, `Nat.mul_comm, `Nat.mul_add,
+   `Nat.add_le_add_left, `Nat.add_le_add_right, `Nat.add_lt_add_left, `Nat.add_lt_add_right,
+   `Nat.succ_le_of_lt, `Nat.lt_of_succ_le, `Nat.lt_irrefl, `Nat.zero_lt_succ, `Nat.le_antisymm,
+   `Nat.div, `Nat.mod, `Nat.shiftLeft, `Nat.shiftRight, `Nat.mod_lt,
+   `Int.decLe, `Int.decLt, `Int.ediv, `Int.tdiv, `Int.mul,
    `Int8.decLt, `Int8.decLe, `UInt32.decLt, `UInt64.decLe, `Bool.decEq, `List.length,
-   `Option.getD, `Prod.fst, `Prod.snd, `Unit.unit, `Quot.lift, `Quot.mk]
+   `UInt32.add, `UInt32.sub, `UInt32.mul, `UInt32.ofNat, `UInt32.toNat,
+   `UInt64.add, `UInt64.sub, `UInt64.mul, `UInt64.ofNat, `UInt64.toNat,
+   `ite, `Option.getD, `Prod.fst, `Prod.snd, `Unit.unit, `Quot.lift, `Quot.mk]
 
 private def visit (env : Environment) (fuel : Nat) (n : Name) (seen : NameSet)
     (base : Bool) : Emit NameSet := do
@@ -160,5 +167,13 @@ def intSlice : ByteArray := psttSlice%[Int.decEq, Int.toNat, Int.emod, Int.tmod,
   Int.shiftLeft, Int.shiftRight]
 def decisionSlice : ByteArray := psttSlice%[instDecidableEqList, Option.instDecidableEq,
   instDecidableEqProd, instDecidableEqPUnit, instDecidableIff]
+def wordArithSlice : ByteArray := psttSlice%[
+  LambekLang.PSTT.Support.natLtAddOne,
+  LambekLang.PSTT.Support.natSubOneLt, LambekLang.PSTT.Support.natLeSubOneOfLt,
+  LambekLang.PSTT.Support.natSubLtSubLeft, LambekLang.PSTT.Support.natSubLtSubRight,
+  LambekLang.PSTT.Support.natSubLeSubLeft, LambekLang.PSTT.Support.natSubLeSubRight,
+  LambekLang.PSTT.Support.u64AddToNatEq, LambekLang.PSTT.Support.u64SubToNatEq,
+  LambekLang.PSTT.Support.u32AddToNatEq, LambekLang.PSTT.Support.u32SubToNatEq,
+  LambekLang.PSTT.Support.u64NeZeroPos, LambekLang.PSTT.Support.u32NeZeroPos]
 
 end LambekLang.PSTT.ToKexp

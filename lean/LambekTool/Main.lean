@@ -1,6 +1,8 @@
 import LambekBackend.EmitWasm
 import LambekBackend.SeedX86
 import LambekBackend.SeedAArch64
+import LambekLang.Lower
+import LambekLang.PSTT.FuncVC
 import LambekOracles.ParCompile
 import LambekExtract.Emit
 import LambekTool.CertQuote
@@ -15,7 +17,7 @@ open LambekSpec LambekBackend LambekOracles System
 
 private def usage := String.intercalate "\n" [
   "Usage: lambek <command> ...",
-  "  build ((--module M | --file F.lean) --entry M.f | --ir F.lirt|F.lirb) -o FILE",
+  "  build ((--module M | --file F.lean) --entry M.f | --lbk F.lbk [--entry FN] [--check-spec] | --ir F.lirt|F.lirb) -o FILE",
   "        [--backend native|llvm|wasm|seed] [--target x86_64|aarch64|arm64-darwin|armv6|thumbv8m|riscv32|wasm32]",
   "        [--board mps2-an505|qemu-virt-rv32|rp2350] [--uf2]",
   "        [--opt|--no-opt] [--no-symtab] [--arena] [--dead-arms FILE]",
@@ -99,6 +101,7 @@ private def convert (src : FilePath) (args : List String) : IO Unit := do
 
 private inductive Source where
   | ir (path : FilePath)
+  | lbk (path : FilePath) (entry : String) (checkSpec : Bool) (opt : Bool)
   | mod (name entry : Lean.Name) (paths : SearchPath) (arena : Bool)
   | file (path : FilePath) (entry : Lean.Name) (paths : SearchPath) (arena : Bool)
 
@@ -106,17 +109,34 @@ private def parseSource (flags : Flags) : Except String Source := do
   let paths := flags.filterMap fun (k, v) => if k == "--lean-path" then some (FilePath.mk v) else none
   let entry := flags.lookup "--entry"
   let arena := (flags.lookup "--arena").isSome
-  match flags.lookup "--ir", flags.lookup "--module", flags.lookup "--file" with
-  | some path, none, none =>
+  let checkSpec := (flags.lookup "--check-spec").isSome
+  let opt := (flags.lookup "--no-opt").isNone
+  if checkSpec && (flags.lookup "--lbk").isNone then
+    throw "--check-spec requires --lbk"
+  match flags.lookup "--ir", flags.lookup "--lbk", flags.lookup "--module", flags.lookup "--file" with
+  | some path, none, none, none =>
     if entry.isSome || !paths.isEmpty || arena then
-      throw "--entry, --lean-path and --arena require Lean input"
+      throw "--entry, --lean-path and --arena require Lean or .lbk input"
     return .ir path
-  | none, some m, none => return .mod m.toName (← required flags "--entry").toName paths arena
-  | none, none, some path => return .file path (← required flags "--entry").toName paths arena
-  | _, _, _ => throw "choose exactly one of --module, --file and --ir"
+  | none, some path, none, none =>
+    if !paths.isEmpty || arena then
+      throw "--lean-path and --arena require Lean input"
+    return .lbk path (entry.getD "main") checkSpec opt
+  | none, none, some m, none => return .mod m.toName (← required flags "--entry").toName paths arena
+  | none, none, none, some path => return .file path (← required flags "--entry").toName paths arena
+  | _, _, _, _ => throw "choose exactly one of --module, --file, --lbk and --ir"
 
 private def Source.load : Source → IO Prog
   | .ir path => readVerified path
+  | .lbk path entry checkSpec opt => do
+    let src ← IO.FS.readFile path
+    IO.ofExcept (LambekLang.checkErasure src)
+    let m ← IO.ofExcept (LambekLang.parse src (path.toString.endsWith ".lbkc"))
+    if checkSpec then
+      let checked ← IO.ofExcept (LambekLang.PSTT.checkModule m >>= LambekLang.PSTT.Discharger.dischargeModule)
+      discard <| IO.ofExcept (LambekLang.PSTT.FuncVC.verifyModule m checked)
+    let (p, _, _) ← IO.ofExcept (LambekLang.lower m entry opt)
+    return p
   | .mod name entry paths arena => do
     IO.ofExcept (← LambekExtract.loadModule name paths (LambekExtract.extractProg entry false arena))
   | .file path entry paths arena => do
@@ -381,12 +401,12 @@ private def certifiedPlan (flags : Flags) (backend : Backend) (p : Prog) (opt : 
   return {prog := q, plan, facts := rows}
 
 private def build (args : List String) : IO Unit := do
-  let flags ← IO.ofExcept (parseFlags ["--ir", "--module", "--file", "--entry", "--lean-path",
+  let flags ← IO.ofExcept (parseFlags ["--ir", "--lbk", "--module", "--file", "--entry", "--lean-path",
     "--backend", "--target", "--board", "-o", "--save-lirb", "--opt-level", "--runtime-dir", "--jobs",
     "--dead-arms", "--cert-plan", "--cert-mod", "--cert-kexp", "--cert-decl", "--kernel-bin",
     "--cert-policy", "--kernel-threads", "--olean-path", "--cert-facts", "--cert-facts-decl"]
     ["--opt", "--no-opt", "--uf2", "--no-symtab", "--arena", "--emit-ll", "--emit-obj",
-     "--cert-conc", "--cert-mem-opt"] ["--lean-path", "--olean-path"] args)
+     "--cert-conc", "--cert-mem-opt", "--check-spec"] ["--lean-path", "--olean-path"] args)
   let src ← IO.ofExcept (parseSource flags)
   let backend ← IO.ofExcept (parseBackend flags)
   let out : FilePath ← IO.ofExcept (required flags "-o")
@@ -395,7 +415,7 @@ private def build (args : List String) : IO Unit := do
   if !opt && (flags.lookup "--opt").isSome then throw (IO.userError "conflicting optimization flags")
   if save == some out then throw (IO.userError "--save-lirb and -o paths coincide")
   match src with
-  | .file path .. | .ir path =>
+  | .file path .. | .ir path | .lbk path .. =>
     if path == out || save == some path then throw (IO.userError "input and output paths coincide")
   | .mod .. => pure ()
   let nativeArch := match backend with

@@ -33,7 +33,7 @@ proof at its free coordinates (first occurrence order), then its premises.
 Only the specialized proof is supplied to the enclosing replay rule. -/
 def specializeVC (v : ArithVC) (args : Array E) : Option E := do
   let term ← (dischargeArithVC v).toOption
-  let h ← (ToKexp.proof 512 ⟨{},[]⟩ term).toOption
+  let h ← (ToKexp.proof 512 { ctx := {} } term).toOption
   let proof := h.replace initLemma
   guard (!proof.getUsedConstants.any (`LambekKexp.MfInitBase).isPrefixOf)
   return mkAppN proof args

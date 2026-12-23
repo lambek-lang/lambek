@@ -1,5 +1,5 @@
 import LambekLang.Lower
-import LambekLang.PSTT.Discharger
+import LambekLang.PSTT.FuncVC
 import LambekProof.VCGenReplay
 
 namespace LambekLang.PSTT.EmitDeadArmKexp
@@ -95,6 +95,8 @@ private structure Bindings where
 
 private def scalar (b : Bindings) : Term → Res AExpr
   | .mk (.prim "Nat") _ [x] => scalar b x
+  | .mk (.prim "U64") _ [x] => return .u64Trunc (← scalar b x)
+  | .mk (.prim "U32") _ [x] => return .u32Trunc (← scalar b x)
   | .mk (.lit n) _ [] => return .const n
   | .mk (.var "result") _ [] => do
     let some r := b.result | throw "no scalar result"
@@ -108,6 +110,14 @@ private def scalar (b : Bindings) : Term → Res AExpr
   | .mk (.prim "len") _ [.mk (.snapshot _ old false) _ []] => do
     unless b.entry == old do throw "unsupported old buffer"
     return size
+  | .mk (.prim "+") _ [x, y] => return .add (← scalar b x) (← scalar b y)
+  | .mk (.prim "-") _ [x, y] => return .sub (← scalar b x) (← scalar b y)
+  | .mk (.prim "*") _ [x, y] => return .mul (← scalar b x) (← scalar b y)
+  | .mk (.prim "/") _ [x, .mk (.lit k) _ []] => return .divConst (← scalar b x) k
+  | .mk (.prim "%") _ [x, .mk (.lit k) _ []] => return .modConst (← scalar b x) k
+  | .mk (.prim ">>") _ [x, .mk (.lit 1) _ []]
+  | .mk (.prim ">>") _ [x, .mk (.prim "U64") _ [.mk (.lit 1) _ []]] =>
+    return .divConst (← scalar b x) 2
   | _ => throw "unsupported contract scalar"
 
 /-- Recognize the unfolded bounded predicate, including its binder and
@@ -125,13 +135,20 @@ private def isForest (b : Bindings) : Term → Bool
 private def predicates (b : Bindings) : Term → Res (List APred)
   | .mk (.prim "&&") _ [a,c] => return (← predicates b a) ++ (← predicates b c)
   | .mk (.prim "true") _ [] => return []
+  | .mk (.prim "->") _ [a, .mk (.prim "false") _ []] => do
+    match ← predicates b a with
+    | [p] => return [.not p]
+    | _ => throw "unsupported negated predicate"
   | .mk (.prim op) _ [a,c] => do
     let x ← scalar b a
     let y ← scalar b c
     match op with
     | "==" => return [.eq x y]
+    | "!=" => return [.ne x y]
     | "<" => return [.lt x y]
     | "<=" => return [.le x y]
+    | ">" => return [.lt y x]
+    | ">=" => return [.le y x]
     | _ => throw s!"unsupported relation {op}"
   | p => if isForest b p then pure [forest] else throw "unsupported contract predicate"
 
@@ -174,9 +191,6 @@ private def functionAnns (c : PSTT.Context) (fn : Func) (lf : LowerFunc) (f : Ch
     let some ptr := lf.params.lookup x | throw "unknown slice parameter"
     bufs := [BufSpec.mk 0 ptr len]
     let ready : List APred := [.eq (word len) size,.eq front size]
-    -- Strengthen a writer's contract to preserve an established inductive
-    -- invariant. Every caller, including the allocator, must establish it.
-    if writes fn.body && ens.contains forest then pre := forest :: pre
     pre := ready ++ pre
     post := ready ++ post ++ req.filter (fun p => p == forest || p matches .eq _ (.bufLen 0))
     -- VCGen.returnFacts can retain this scalar equality across a call.
@@ -196,6 +210,8 @@ def extract (m : Ast.Module) (entry : String) (opt : Bool) :
     Res (VCGen.Context × LambekText.DebugNames × Plan × List ArithVC) := do
   let checked ← dischargeModule (← checkModule m)
   if checked.proofs.any (fun d => d.pending || d.external.isSome) then throw "open module proof"
+  let audit ← FuncVC.verifyModule m checked
+  if audit.pending != 0 then throw "open function VC"
   let (p,names,info) ← lowerWithSpecMap m entry opt
   let some types := RawProgTypes.build p | throw "slot collection failed"
   let mut plan := #[]
@@ -206,7 +222,6 @@ def extract (m : Ast.Module) (entry : String) (opt : Bool) :
     let some f := checked.funcs.find? (·.name == lf.name) | throw "missing contract"
     for s in lf.sites do
       let some (.branch test _) := subtree s.path fn.body | throw "invalid branch path"
-      unless s.reason == .auto do throw "expected unreachable by auto"
       plan := plan.push (DeadArmEntry.mk fn.id s.path test s.liveArm)
     if fn.id == p.main then
       unless f.requires.isEmpty && f.ensures.isEmpty do throw "entry must have no contract"
