@@ -119,7 +119,7 @@ def runPhase2Work (deltaRo src baseHdrs : RoBytes) (numDecls : UInt64)
 
 /-- Close the builder and its worker before starting the declaration checks. -/
 @[noinline] def prepare (src baseHdrs : RoBytes) (consts : LinU32Vec) (wellKnown : LinU32Buf) :
-    Option (LinBuf × UInt64) :=
+    Option (LinBuf × UInt64 × UInt64 × UInt64) :=
   match Phase1Env.ofParsed src baseHdrs consts wellKnown with
   | none => none
   | some env =>
@@ -131,11 +131,11 @@ def runPhase2Work (deltaRo src baseHdrs : RoBytes) (numDecls : UInt64)
     | some st =>
       match Inductive.runPhase1 env st (nd * 2 + 1024) with
       | none => none
-      | some (env, st, _, _) =>
+      | some (env, st, _, _, mask, tried) =>
         let env := st.freeThen env
         match env.snapshotDelta with
         | none => none
-        | some (env, delta) => env.freeThen (some (delta, nd))
+        | some (env, delta) => env.freeThen (some (delta, nd, mask, tried))
 
 namespace Expect
 open TypeChecker
@@ -413,11 +413,11 @@ def rejected : Verdict := ⟨1,0,none⟩
 
 /-- All checks borrow the same sealed delta until the last worker and
 certificate check have finished. Only scalars leave this scope. -/
-@[noinline] def checkDelta (delta : LinBuf) (src baseHdrs : RoBytes) (numDecls : UInt64)
+@[noinline] def checkDelta (delta : LinBuf) (src baseHdrs : RoBytes) (numDecls mask tried : UInt64)
     (threadsLog2 : UInt32) (o : Checks) : Verdict :=
   let deltaRo := delta.toRoBytes
   let v := EnvView.ofDelta deltaRo src baseHdrs
-  let (magicOk, mask) := AxiomCheck.verifyAndComputeMagicMask v
+  let (magicOk, mask) := AxiomCheck.verifyAndUpdateMagicMask v mask tried
   if !magicOk then rejected else
   let rc := runPhase2Work deltaRo src baseHdrs numDecls threadsLog2 mask
   if rc != 0 then ⟨rc,0,none⟩ else
@@ -435,7 +435,7 @@ certificate check have finished. Only scalars leave this scope. -/
   let baseHdrs := baseHdrsBuf.toRoBytes
   match prepare src baseHdrs consts wellKnown with
   | none => rejected
-  | some (delta, nd) => checkDelta delta src baseHdrs nd threadsLog2 o
+  | some (delta, nd, mask, tried) => checkDelta delta src baseHdrs nd mask tried threadsLog2 o
 
 def checkParsed (parsed : Option ParsedKexp) (threadsLog2 : UInt32) (o : Checks) : Verdict :=
   match parsed with

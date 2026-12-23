@@ -174,7 +174,7 @@ namespace ExprHeader
 
 @[inline] def bindingRange (h : UInt64) : UInt64 :=
   let r := looseBVarRange h
-  if r == 0 then 0 else r - 1
+  if r == 0 || r == rangeMax then r else r - 1
 
 def binary (tag : UInt32) (x y : UInt64) : UInt64 :=
   let app := tag == ExprTag.app

@@ -1427,7 +1427,7 @@ def fastCoreCheck (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : TcS
     | some d =>
       if d.lparamsLen != ht.c then (s, 1)
       else if d.kind == ConstKind.recursor then (s, 0)
-      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then (s, 0)
+      else if d.kind == ConstKind.quot && ((d.metaA == 2 && len > 5) || (d.metaA == 3 && len > 4)) then (s, 0)
       else (s, 1)
   else (s, 1)
 
@@ -1454,7 +1454,7 @@ def fastWhnfCheck (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : TcS
     | some d =>
       if d.lparamsLen != ht.c then (s, 1)
       else if d.kind == ConstKind.defn || d.kind == ConstKind.recursor then (s, 0)
-      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then (s, 0)
+      else if d.kind == ConstKind.quot && ((d.metaA == 2 && len > 5) || (d.metaA == 3 && len > 4)) then (s, 0)
       else if d.kind == ConstKind.ctor && len == 1 && ht.a == v.readWellKnown WellKnown.Nat_succ then (s, 0)
       else (s, 1)
   else (s, 1)
@@ -1629,7 +1629,8 @@ def fastWhnfCheck (v : EnvView) (s : TcState) (e : UInt32) (fuel : UInt64) : TcS
     let (s, m) := inspect v s mk
     let (s, f) := get s (off+3)
     let (s, r) := app v s f m.b
-    let (s, r) := apps v s r (off+6) (len-6)
+    let nextOff := task.e
+    let (s, r) := apps v s r (off+nextOff) (len-nextOff)
     finishCore (releaseArgs s off len) top e r flags task.fuel
 
 inductive RecPrep where
@@ -1659,10 +1660,11 @@ inductive RecPrep where
     | none => .move (Work.done (releaseArgs s off len) top e)
     | some d =>
       if d.lparamsLen != head.c then .move (Work.done (releaseArgs s off len) top e)
-      else if d.kind == ConstKind.quot && d.metaA == 2 && len > 5 then
-        let (s, q) := get s (off+5)
+      else if d.kind == ConstKind.quot && ((d.metaA == 2 && len > 5) || (d.metaA == 3 && len > 4)) then
+        let majorIdx : UInt32 := if d.metaA == 2 then 5 else 4
+        let (s, q) := get s (off+majorIdx)
         let frame : Work.Job :=
-          {kind := afterQuot, fuel := fuel - 1, a := e, b := flags, c := off, d := len}
+          {kind := afterQuot, fuel := fuel - 1, a := e, b := flags, c := off, d := len, e := majorIdx + 1}
         .move (Work.descend s top frame {kind := whnfEnter, fuel := fuel - 1, a := q})
       else if d.kind == ConstKind.recursor then
         if d.extraOff.toUInt64 + 5 > v.numInductAux.toUInt64 then

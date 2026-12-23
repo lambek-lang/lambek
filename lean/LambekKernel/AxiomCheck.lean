@@ -278,19 +278,21 @@ private def paramIndex (view : EnvView) (name off idx : UInt32) (fuel : UInt64) 
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
--- The sparse index survives resets. Only rows in this declaration's
--- active prefix with the exact key and generation can be hits.
+-- Compact generation-stamped open-addressing hash table for active declaration
+-- digests. Avoids O(numExprs) zero-fill allocation on large libraries like mathlib
+-- while resetting in O(1) per declaration and preserving exact digest results.
 private structure Cache where
   visitGen : UInt32
-  index : LinU32Buf
+  index : LinU64Buf
   rows : LinU32Vec
 
-@[noinline] private def Cache.rejoin (visitGen : UInt32) (index : LinU32Buf) (rows : LinU32Vec) : Cache :=
+@[noinline] private def Cache.rejoin (visitGen : UInt32) (index : LinU64Buf) (rows : LinU32Vec) : Cache :=
   ⟨visitGen, index, rows⟩
 
 private def Cache.reset (cache : Cache) : Cache :=
   let ⟨gen, index, rows⟩ := cache
-  ⟨gen+1, index, rows.clear⟩
+  if gen + 1 == 0 then ⟨1, index.fill 0, rows.clear⟩
+  else ⟨gen + 1, index, rows.clear⟩
 
 -- Mark at enqueue time. FIFO first occurrence is independent of expression
 -- sharing, even when several constructors refer to the same mutual block.
@@ -332,32 +334,85 @@ private def Walk.freeThen {α : Type} (walk : Walk) (result : α) : α :=
   let ⟨cache, tasks, pending⟩ := walk
   cache.freeThen (tasks.freeThen (pending.freeThen result))
 
-private def cacheSlot (view : EnvView) (key : UInt32) : UInt64 :=
-  if key < LOCAL_BIT then key.toUInt64 else view.numExprs.toUInt64 + (key-LOCAL_BIT).toUInt64
+@[inline] private def cacheHash (key : UInt32) (mask : UInt64) : UInt64 :=
+  let x := key.toUInt64 * 0x9e3779b185ebca87
+  (x ^^^ (x >>> 32)) &&& mask
 
-private def Cache.contains (cache : Cache) (slot : UInt64) (key : UInt32) : Cache × Bool :=
-  let ⟨gen, index, rows⟩ := cache
-  let pos := 10 * (index.get slot).toUInt64
-  let found := pos < rows.len && rows.get pos == key && rows.get (pos+1) == gen
-  (Cache.rejoin gen index rows, found)
+private def cacheProbe (index : LinU64Buf) (rows : LinU32Vec) (gen key : UInt32)
+    (slot mask fuel : UInt64) : LinU64Buf × LinU32Vec × UInt64 × UInt64 :=
+  if fuel = 0 then (index, rows, slot, 0) else
+  let w := index.get slot
+  if (w >>> 32).toUInt32 != gen then (index, rows, slot, 0) else
+  let rowIdx1 := w.toUInt32.toUInt64
+  let pos := 10 * (rowIdx1 - 1)
+  if rows.get pos == key then (index, rows, slot, rowIdx1)
+  else cacheProbe index rows gen key ((slot + 1) &&& mask) mask (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact pred64_lt (by assumption)
 
-private def Cache.read (cache : Cache) (view : EnvView) (key : UInt32) : Cache × Digest :=
+private def cacheInsertOnly (index : LinU64Buf) (gen : UInt32) (rowIdx1 : UInt32)
+    (slot mask fuel : UInt64) : LinU64Buf :=
+  if fuel = 0 then index else
+  let w := index.get slot
+  if (w >>> 32).toUInt32 != gen then
+    index.set slot (rowIdx1.toUInt64 ||| (gen.toUInt64 <<< 32))
+  else cacheInsertOnly index gen rowIdx1 ((slot + 1) &&& mask) mask (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+private def cacheRehashLoop (index : LinU64Buf) (rows : LinU32Vec) (gen : UInt32)
+    (i count mask : UInt64) : LinU64Buf × LinU32Vec :=
+  if count = 0 then (index, rows) else
+  let key := rows.get (10 * i)
+  let slot := cacheHash key mask
+  let index := cacheInsertOnly index gen (i + 1).toUInt32 slot mask (mask + 1)
+  cacheRehashLoop index rows gen (i + 1) (count - 1) mask
+termination_by count.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+private def cacheSlot (_view : EnvView) (key : UInt32) : UInt64 := key.toUInt64
+
+private def Cache.contains (cache : Cache) (_slot : UInt64) (key : UInt32) : Cache × Bool :=
   let ⟨gen, index, rows⟩ := cache
-  let pos := 10 * (index.get (cacheSlot view key)).toUInt64
+  let mask := index.len - 1
+  let (index, rows, _, hit) := cacheProbe index rows gen key (cacheHash key mask) mask index.len
+  (Cache.rejoin gen index rows, hit != 0)
+
+private def Cache.read (cache : Cache) (_view : EnvView) (key : UInt32) : Cache × Digest :=
+  let ⟨gen, index, rows⟩ := cache
+  let mask := index.len - 1
+  let (index, rows, _, hit) := cacheProbe index rows gen key (cacheHash key mask) mask index.len
+  let pos := if hit == 0 then 0 else 10 * (hit - 1)
   let digest := ⟨rows.get (pos+2), rows.get (pos+3), rows.get (pos+4), rows.get (pos+5),
     rows.get (pos+6), rows.get (pos+7), rows.get (pos+8), rows.get (pos+9)⟩
   (Cache.rejoin gen index rows, digest)
 
-private def Cache.save (cache : Cache) (slot : UInt64) (key : UInt32) (digest : Digest) :
+private def Cache.save (cache : Cache) (_slot : UInt64) (key : UInt32) (digest : Digest) :
     Option Cache :=
   let ⟨gen, index, rows⟩ := cache
-  match rows.reserve 10 with
-  | none => index.freeThen none
-  | some rows =>
-    let index := index.set slot (rows.len / 10).toUInt32
-    let rows := ((((rows.push key).push gen).push digest.h0).push digest.h1).push digest.h2
-    let rows := ((rows.push digest.h3).push digest.h4).push digest.h5
-    some ⟨gen, index, (rows.push digest.h6).push digest.h7⟩
+  let used := rows.len / 10
+  let grown : Option (LinU64Buf × LinU32Vec) :=
+    if (used + 1) * 2 < index.len then some (index, rows)
+    else
+      let newCap := index.len * 2
+      match LinU64Buf.allocTag 601 newCap with
+      | none => index.freeThen (rows.freeThen none)
+      | some fresh =>
+        let (fresh, rows) := cacheRehashLoop (fresh.fill 0) rows gen 0 used (newCap - 1)
+        index.freeThen (some (fresh, rows))
+  match grown with
+  | none => none
+  | some (index, rows) =>
+    match rows.reserve 10 with
+    | none => index.freeThen none
+    | some rows =>
+      let rowIdx1 := (rows.len / 10 + 1).toUInt32
+      let mask := index.len - 1
+      let (index, rows, slot, _) := cacheProbe index rows gen key (cacheHash key mask) mask index.len
+      let index := index.set slot (rowIdx1.toUInt64 ||| (gen.toUInt64 <<< 32))
+      let rows := ((((rows.push key).push gen).push digest.h0).push digest.h1).push digest.h2
+      let rows := ((rows.push digest.h3).push digest.h4).push digest.h5
+      some ⟨gen, index, (rows.push digest.h6).push digest.h7⟩
 
 private structure Children where
   count : UInt32 := 0
@@ -563,7 +618,7 @@ termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 private def start (view : EnvView) (queue : Queue) (state : State) : Option Digest :=
-  match LinU32Buf.allocTag 601 (view.numExprs.toUInt64 + view.numLevels.toUInt64) with
+  match LinU64Buf.allocTag 601 4096 with
   | none => queue.freeThen none
   | some index =>
     match LinU32Vec.allocTag 602 160 with
@@ -572,7 +627,7 @@ private def start (view : EnvView) (queue : Queue) (state : State) : Option Dige
       match LinU64Vec.allocTag 603 16 with
       | none => rows.freeThen (index.freeThen (queue.freeThen none))
       | some tasks =>
-        drain view ⟨⟨0, index.fill 0, rows⟩, tasks, queue⟩ state 0 view.numDecls.toUInt64
+        drain view ⟨⟨1, index.fill 0, rows⟩, tasks, queue⟩ state 0 view.numDecls.toUInt64
 
 -- Bind the ordered list of root names as well as the deduplicated declarations.
 -- In particular, swapping two constructors of one inductive changes the digest.
@@ -889,9 +944,8 @@ private def Session.freeThen {α : Type} (s : Session) (r : α) : α :=
   c.freeThen (t.freeThen (d.freeThen (q.freeThen r)))
 
 private def Session.alloc (view : EnvView) : Option Session :=
-  let nNodes := let t := view.numExprs.toUInt64 + view.numLevels.toUInt64; if t == 0 then 1 else t
   let nDecls := if view.numDecls == 0 then 1 else view.numDecls.toUInt64
-  match LinU32Buf.allocTag 601 nNodes with
+  match LinU64Buf.allocTag 601 4096 with
   | none => none
   | some index =>
     match LinU32Vec.allocTag 602 160 with
@@ -931,7 +985,7 @@ private def Session.alloc (view : EnvView) : Option Session :=
                         (declMeta.freeThen (declState.freeThen (tasks.freeThen
                           (rows.freeThen (index.freeThen none))))))))
                     | some ids =>
-                      some ⟨⟨0, index.fill 0, rows⟩, tasks,
+                      some ⟨⟨1, index.fill 0, rows⟩, tasks,
                         ⟨declState.fill 0, declMeta, digPool, depPool, depSeen.fill 0⟩,
                         ⟨0, slotSeen.fill 0, ids⟩⟩
 
@@ -1342,6 +1396,77 @@ def verifyAndComputeMagicMask (view : EnvView) : Bool × UInt64 :=
   match Session.alloc view with
   | none => if strict then (false, 0) else (true, base)
   | some s => magicLoop view strict natOk boolOk baOk strOk s base total
+
+private def needsSlotHashFiltered (view : EnvView) (strict natOk boolOk baOk strOk : Bool)
+    (tried : UInt64) (slot : UInt32) : Bool :=
+  if (tried &&& ((1 : UInt64) <<< slot.toUInt64)) != 0 then false
+  else needsSlotHash view strict natOk boolOk baOk strOk slot
+
+private def anyNeedsHashFiltered (view : EnvView) (strict natOk boolOk baOk strOk : Bool)
+    (tried : UInt64) (fuel : UInt64) : Bool :=
+  if fuel = 0 then false else
+  let slot := WellKnown.eagerReduce + 1 - fuel.toUInt32
+  if needsSlotHashFiltered view strict natOk boolOk baOk strOk tried slot then true
+  else anyNeedsHashFiltered view strict natOk boolOk baOk strOk tried (fuel-1)
+termination_by fuel.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+private def magicLoopInc (view : EnvView) (natOk boolOk baOk strOk : Bool)
+    (s : Session) (mask tried : UInt64) (fuel : UInt64) : UInt64 × UInt64 :=
+  if fuel = 0 then s.freeThen (mask, tried) else
+  let slot := WellKnown.eagerReduce + 1 - fuel.toUInt32
+  if !needsSlotHashFiltered view false natOk boolOk baOk strOk tried slot then
+    magicLoopInc view natOk boolOk baOk strOk s mask tried (fuel-1)
+  else
+    let id := view.readWellKnown slot
+    let bit := (1 : UInt64) <<< slot.toUInt64
+    match s.hashSingle view id with
+    | none => (mask, tried)
+    | some (s, digOpt) =>
+      match digOpt with
+      | none =>
+        -- Missing dependency (e.g. an inductive/quot not yet published on this wavefront):
+        -- do NOT mark tried so a later wavefront can re-verify once its deps exist.
+        magicLoopInc view natOk boolOk baOk strOk s mask tried (fuel-1)
+      | some got =>
+        let ok := pinnedMatches slot got
+        magicLoopInc view natOk boolOk baOk strOk s (mask ||| bitOf slot ok) (tried ||| bit) (fuel-1)
+termination_by fuel.toNat
+decreasing_by all_goals exact pred64_lt (by assumption)
+
+/-- Incrementally verify newly available magic reducer slots once per session.
+Never re-hashes a slot whose transitive closure already hashed cleanly on an
+earlier wavefront. -/
+def updateMagicMask (view : EnvView) (mask tried : UInt64) : UInt64 × UInt64 :=
+  let natOk := validNat view
+  let boolOk := validBool view
+  let baOk := natOk && validByteArray view
+  let strOk := baOk && validString view
+  let base := bitOf WellKnown.Nat natOk ||| bitOf WellKnown.Nat_succ natOk |||
+    bitOf WellKnown.Bool boolOk ||| bitOf WellKnown.ByteArray baOk
+  let mask := mask ||| base
+  let total := (WellKnown.eagerReduce + 1 - WellKnown.Nat).toUInt64
+  if !anyNeedsHashFiltered view false natOk boolOk baOk strOk tried total then (mask, tried) else
+  match Session.alloc view with
+  | none => (mask, tried)
+  | some s => magicLoopInc view natOk boolOk baOk strOk s mask tried total
+
+/-- Phase 2 verification reusing already-verified magic slots from Phase 1 under
+policyAllowAll, while still running full strict pin checks under strict policies. -/
+def verifyAndUpdateMagicMask (view : EnvView) (mask tried : UInt64) : Bool × UInt64 :=
+  if view.policyFlags != policyAllowAll then verifyAndComputeMagicMask view
+  else
+    let (mask, _) := updateMagicMask view mask tried
+    (true, mask)
+
+/-- Structural verification of literal types only (zero SHA-256 cost),
+suitable for Phase 1 wavefront checks. -/
+def computeBaseMagicMask (view : EnvView) : UInt64 :=
+  let natOk := validNat view
+  let boolOk := validBool view
+  let baOk := natOk && validByteArray view
+  bitOf WellKnown.Nat natOk ||| bitOf WellKnown.Nat_succ natOk |||
+    bitOf WellKnown.Bool boolOk ||| bitOf WellKnown.ByteArray baOk
 
 /-- Compute the per-slot mask of cryptographically or structurally verified
 literal types and native reducers. Unverified slots stay disabled so evaluation

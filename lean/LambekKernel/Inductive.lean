@@ -7,12 +7,29 @@ objects live in the worker slab. Only closed terms reach the LENV suffix. -/
 namespace LambekKernel.Inductive
 open LambekStd Kexp TypeChecker
 
+/-- Transient O(1) hash indices for Phase 1 name interning and constant
+duplicate checking, replacing O(N^2) linear scans over all names/constants. -/
+structure Phase1Idx where
+  nameMap : LinU32Buf
+  nameSynced : UInt32
+  constMap : LinU32Buf
+  constSynced : UInt32
+
+@[noinline] def Phase1Idx.rejoin (nm : LinU32Buf) (ns : UInt32) (cm : LinU32Buf) (cs : UInt32) :
+    Phase1Idx := ⟨nm, ns, cm, cs⟩
+
+def Phase1Idx.freeThen {α : Type} (idx : Phase1Idx) (x : α) : α :=
+  let ⟨nm, _, cm, _⟩ := idx
+  nm.freeThen (cm.freeThen x)
+
 inductive WaveStep where
   | failed
-  | done (env : Phase1Env) (st : TcState) (quotInit : Bool) (snapCount : UInt32)
-  | resnap (env : Phase1Env) (st : TcState) (quotInit : Bool) (nextIdx : UInt32) (snapCount : UInt32)
+  | done (env : Phase1Env) (pidx : Phase1Idx) (st : TcState) (quotInit : Bool) (snapCount : UInt32)
+      (mask tried : UInt64)
+  | resnap (env : Phase1Env) (pidx : Phase1Idx) (st : TcState) (quotInit : Bool) (nextIdx : UInt32)
+      (snapCount : UInt32) (mask tried : UInt64)
 
-abbrev Attempt := Option (Phase1Env × TcState × Bool)
+abbrev Attempt := Option (Phase1Env × Phase1Idx × TcState × Bool)
 
 /- A section fixes the common parameters. Every family is represented by
 a rigid local already applied to these parameters. This makes uniformity
@@ -1162,21 +1179,161 @@ def sameComponent (v : KexpView) (bs : LinBuf) (off : UInt64) (c : Component) (f
 termination_by fuel.toNat
 decreasing_by exact LambekStd.pred64_lt (by assumption)
 
-def scanNames (v : KexpView) (ns : LinU32Vec) (bs : LinBuf) (parent : UInt32)
-    (c : Component) (len : UInt32) (fuel : UInt64) : LinU32Vec × LinBuf × UInt32 :=
-  if fuel = 0 then (ns, bs, NONE_ID) else
-  let id := (fuel-1).toUInt32
+def hashByteSeq (v : KexpView) (bs : LinBuf) (off : UInt64) (i fuel h : UInt64) : LinBuf × UInt64 :=
+  if fuel = 0 then (bs, h) else
+  let p := off + i
+  let x := if p < v.numStrBytes.toUInt64 then v.ro.getByte (v.bytePoolOff + p)
+    else bs.getByte (p - v.numStrBytes.toUInt64)
+  hashByteSeq v bs off (i + 1) (fuel - 1) ((h ^^^ x.toUInt64) * 0x100000001b3)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def hashComponentSeq (v : KexpView) (c : Component) (i fuel h : UInt64) : UInt64 :=
+  if fuel = 0 then h else
+  let x := componentByte v c i.toUInt32
+  hashComponentSeq v c (i + 1) (fuel - 1) ((h ^^^ x.toUInt64) * 0x100000001b3)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+@[inline] def nameSeed (parent tag : UInt32) : UInt64 :=
+  ((parent.toUInt64 ||| (tag.toUInt64 <<< 32)) ^^^ 0xcbf29ce484222325) * 0x100000001b3
+
+def hashExistingName (v : KexpView) (ns : LinU32Vec) (bs : LinBuf) (id : UInt32) :
+    LinU32Vec × LinBuf × UInt64 :=
   let src := decide (id < v.numNames)
-  let p := 4*(id-v.numNames).toUInt64
-  let par := if src then v.ro.readU32LE (v.namesOff+16*id.toUInt64+4) else ns.get (p+1)
-  if par != parent then scanNames v ns bs parent c len (fuel-1) else
-  let a := if src then v.readName id else NameRec.mk (ns.get p) par (ns.get (p+2)) (ns.get (p+3))
-  if a.tag != c.src.tag || a.b != len then scanNames v ns bs parent c len (fuel-1) else
-  let (bs, ok) := if a.tag == NameTag.num then (bs,a.a == c.src.a)
-    else sameComponent v bs a.a.toUInt64 c len.toUInt64
-  if ok then (ns, bs, id) else scanNames v ns bs parent c len (fuel-1)
+  let p := 4 * (id - v.numNames).toUInt64
+  let a := if src then v.readName id else NameRec.mk (ns.get p) (ns.get (p+1)) (ns.get (p+2)) (ns.get (p+3))
+  let seed := nameSeed a.parent a.tag
+  if a.tag == NameTag.num then
+    let v64 := a.a.toUInt64 ||| (a.b.toUInt64 <<< 32)
+    (ns, bs, (seed ^^^ v64) * 0x100000001b3)
+  else
+    let (bs, h) := hashByteSeq v bs a.a.toUInt64 0 a.b.toUInt64 seed
+    (ns, bs, h)
+
+def hashComponentKey (v : KexpView) (parent : UInt32) (c : Component) (len : UInt32) : UInt64 :=
+  let seed := nameSeed parent c.src.tag
+  if c.src.tag == NameTag.num then
+    let v64 := c.src.a.toUInt64 ||| (len.toUInt64 <<< 32)
+    (seed ^^^ v64) * 0x100000001b3
+  else
+    hashComponentSeq v c 0 len.toUInt64 seed
+
+@[inline] def nextPow2AtLeast (n : UInt64) : UInt64 :=
+  if n <= 64 then 64 else (1 : UInt64) <<< (64 - BitOps.clz64 (n - 1))
+
+def nameMapInsertId (nm : LinU32Buf) (id : UInt32) (slot mask fuel : UInt64) : LinU32Buf :=
+  if fuel = 0 then nm else
+  let old := nm.get slot
+  if old == 0 || old == id then nm.set slot id
+  else nameMapInsertId nm id ((slot + 1) &&& mask) mask (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def nameMapFillRange (v : KexpView) (ns : LinU32Vec) (bs : LinBuf) (nm : LinU32Buf)
+    (i count mask : UInt64) : LinU32Vec × LinBuf × LinU32Buf :=
+  if count = 0 then (ns, bs, nm) else
+  let id := i.toUInt32
+  let (ns, bs, h) := hashExistingName v ns bs id
+  let slot := (h ^^^ (h >>> 32)) &&& mask
+  let nm := nameMapInsertId nm id slot mask (mask + 1)
+  nameMapFillRange v ns bs nm (i + 1) (count - 1) mask
+termination_by count.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def syncNameMap (v : KexpView) (ns : LinU32Vec) (bs : LinBuf) (nm : LinU32Buf) (synced : UInt32) :
+    Option (LinU32Vec × LinBuf × LinU32Buf × UInt32) :=
+  let total := v.numNames.toUInt64 + ns.len / 4
+  if synced.toUInt64 >= total then some (ns, bs, nm, synced) else
+  if (total + 1) * 2 >= nm.len then
+    let newCap := nextPow2AtLeast (total * 4)
+    match LinU32Buf.allocTag 121 newCap with
+    | none => ns.freeThen (bs.freeThen (nm.freeThen none))
+    | some fresh =>
+      let nm := nm.freeThen fresh
+      let start : UInt64 := if total > 1 then 1 else total
+      let (ns, bs, nm) := nameMapFillRange v ns bs (nm.fill 0) start (total - start) (newCap - 1)
+      some (ns, bs, nm, total.toUInt32)
+  else
+    let start : UInt64 := if synced == 0 && total > 1 then 1 else synced.toUInt64
+    let (ns, bs, nm) := nameMapFillRange v ns bs nm start (total - start) (nm.len - 1)
+    some (ns, bs, nm, total.toUInt32)
+
+def probeNameMap (v : KexpView) (ns : LinU32Vec) (bs : LinBuf) (nm : LinU32Buf)
+    (parent : UInt32) (c : Component) (len : UInt32) (slot mask fuel : UInt64) :
+    LinU32Vec × LinBuf × LinU32Buf × UInt32 :=
+  if fuel = 0 then (ns, bs, nm, NONE_ID) else
+  let id := nm.get slot
+  if id == 0 then (ns, bs, nm, NONE_ID) else
+  let src := decide (id < v.numNames)
+  let p := 4 * (id - v.numNames).toUInt64
+  let par := if src then v.ro.readU32LE (v.namesOff + 16 * id.toUInt64 + 4) else ns.get (p + 1)
+  if par != parent then
+    probeNameMap v ns bs nm parent c len ((slot + 1) &&& mask) mask (fuel - 1)
+  else
+    let a := if src then v.readName id else NameRec.mk (ns.get p) par (ns.get (p+2)) (ns.get (p+3))
+    if a.tag != c.src.tag || a.b != len then
+      probeNameMap v ns bs nm parent c len ((slot + 1) &&& mask) mask (fuel - 1)
+    else
+      let (bs, ok) := if a.tag == NameTag.num then (bs, a.a == c.src.a)
+        else sameComponent v bs a.a.toUInt64 c len.toUInt64
+      if ok then (ns, bs, nm, id)
+      else probeNameMap v ns bs nm parent c len ((slot + 1) &&& mask) mask (fuel - 1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
+
+def constMapInsertName (cm : LinU32Buf) (nameId : UInt32) (slot mask fuel : UInt64) : LinU32Buf :=
+  if fuel = 0 then cm else
+  let old := cm.get slot
+  if old == 0 || old == nameId then cm.set slot nameId
+  else constMapInsertName cm nameId ((slot + 1) &&& mask) mask (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def constMapFillRange (cs : LinU32Vec) (cm : LinU32Buf) (i count mask : UInt64) :
+    LinU32Vec × LinU32Buf :=
+  if count = 0 then (cs, cm) else
+  let nameId := cs.get (12 * i + 2)
+  let slot := (EnvView.mapStart nameId mask.toUInt32).toUInt64
+  let cm := if nameId == 0 then cm else constMapInsertName cm nameId slot mask (mask + 1)
+  constMapFillRange cs cm (i + 1) (count - 1) mask
+termination_by count.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def syncConstMap (cs : LinU32Vec) (cm : LinU32Buf) (synced : UInt32) :
+    Option (LinU32Vec × LinU32Buf × UInt32) :=
+  let total := cs.len / 12
+  if synced.toUInt64 >= total then some (cs, cm, synced) else
+  if (total + 1) * 2 >= cm.len then
+    let newCap := nextPow2AtLeast (total * 4)
+    match LinU32Buf.allocTag 122 newCap with
+    | none => cs.freeThen (cm.freeThen none)
+    | some fresh =>
+      let cm := cm.freeThen fresh
+      let (cs, cm) := constMapFillRange cs (cm.fill 0) 0 total (newCap - 1)
+      some (cs, cm, total.toUInt32)
+  else
+    let (cs, cm) := constMapFillRange cs cm synced.toUInt64 (total - synced.toUInt64) (cm.len - 1)
+    some (cs, cm, total.toUInt32)
+
+def probeConstMap (cm : LinU32Buf) (nameId : UInt32) (slot mask fuel : UInt64) : LinU32Buf × Bool :=
+  if fuel = 0 then (cm, false) else
+  let old := cm.get slot
+  if old == 0 then (cm, true)
+  else if old == nameId then (cm, false)
+  else probeConstMap cm nameId ((slot + 1) &&& mask) mask (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact LambekStd.pred64_lt (by assumption)
+
+def Phase1Idx.alloc (v : KexpView) : Option Phase1Idx :=
+  let nCap := nextPow2AtLeast (2 * v.numNames.toUInt64 + 64)
+  let cCap := nextPow2AtLeast (2 * v.numDecls.toUInt64 + 64)
+  match LinU32Buf.allocTag 121 nCap with
+  | none => none
+  | some nm =>
+    match LinU32Buf.allocTag 122 cCap with
+    | none => nm.freeThen none
+    | some cm => some ⟨nm.fill 0, 0, cm.fill 0, 0⟩
 
 def writeComponent (v : KexpView) (e : Phase1Env) (c : Component) (i : UInt32) (fuel : UInt64) :
     Option Phase1Env :=
@@ -1187,25 +1344,41 @@ def writeComponent (v : KexpView) (e : Phase1Env) (c : Component) (i : UInt32) (
 termination_by fuel.toNat
 decreasing_by exact LambekStd.pred64_lt (by assumption)
 
-def internComponent (e : Phase1Env) (parent : UInt32) (c : Component) : QuotInit.Added := do
+def internComponentFast (e : Phase1Env) (pidx : Phase1Idx) (parent : UInt32) (c : Component) :
+    Option (Phase1Env × Phase1Idx × UInt32) := do
   let ⟨v,h,cs,wk,ns,ls,es,a,ia,bs⟩ := e
+  let ⟨nm, nSynced, cm, cSynced⟩ := pidx
   let count := v.numNames.toUInt64+ns.len/4
   let off := v.numStrBytes+bs.len.toUInt32
   let len := c.src.b+labelLen c.tail
-  let (ns,bs,id) := scanNames v ns bs parent c len count
-  let e := QuotInit.rejoin v h cs wk ns ls es a ia bs
-  if id != NONE_ID then return (e,id)
-  if len < c.src.b then e.freeThen none else
-  if c.tail.len == 0 then
-    let e ← e.addExtraName {c.src with parent := parent}
-    return (e,count.toUInt32)
-  else
-    let e ← writeComponent v e c 0 len.toUInt64
-    let e ← e.addExtraName ⟨NameTag.str,parent,off,len⟩
-    return (e,count.toUInt32)
+  match syncNameMap v ns bs nm nSynced with
+  | none =>
+    h.freeThen (cs.freeThen (wk.freeThen (ls.freeThen (es.freeThen (a.freeThen (ia.freeThen
+      (cm.freeThen none)))))))
+  | some (ns, bs, nm, nSynced) =>
+    let mask := nm.len - 1
+    let kh := hashComponentKey v parent c len
+    let slot := (kh ^^^ (kh >>> 32)) &&& mask
+    let (ns, bs, nm, id) := probeNameMap v ns bs nm parent c len slot mask nm.len
+    let e := QuotInit.rejoin v h cs wk ns ls es a ia bs
+    let pidx := Phase1Idx.rejoin nm nSynced cm cSynced
+    if id != NONE_ID then return (e, pidx, id)
+    if len < c.src.b then e.freeThen (pidx.freeThen none) else
+    if c.tail.len == 0 then
+      match e.addExtraName {c.src with parent := parent} with
+      | none => pidx.freeThen none
+      | some e => return (e, pidx, count.toUInt32)
+    else
+      match writeComponent v e c 0 len.toUInt64 with
+      | none => pidx.freeThen none
+      | some e =>
+        match e.addExtraName ⟨NameTag.str,parent,off,len⟩ with
+        | none => pidx.freeThen none
+        | some e => return (e, pidx, count.toUInt32)
 
-def intern (e : Phase1Env) (parent : UInt32) (l : Label) : QuotInit.Added :=
-  internComponent e parent ⟨⟨NameTag.str,0,0,0⟩,l⟩
+def internFast (e : Phase1Env) (pidx : Phase1Idx) (parent : UInt32) (l : Label) :
+    Option (Phase1Env × Phase1Idx × UInt32) :=
+  internComponentFast e pidx parent ⟨⟨NameTag.str,0,0,0⟩,l⟩
 
 def matchesBytes (v : EnvView) (l : Label) (off : UInt32) (fuel : UInt64) : Bool :=
   if fuel = 0 then true else
@@ -1273,25 +1446,35 @@ structure Universes where
   summary : UInt64
 
 open ExprHeader in
-def universes (v : EnvView) (e : Phase1Env) (ctx : RecContext) :
-    Option (Phase1Env × Universes) := do
+def universes (v : EnvView) (e : Phase1Env) (pidx : Phase1Idx) (ctx : RecContext) :
+    Option (Phase1Env × Phase1Idx × Universes) := do
   let d := ctx.block.decl
   let (e, pos) := auxPos e
   let n := d.lparamsLen
-  if pos.toUInt64 + 2*n.toUInt64 + 2 >= LOCAL_BIT.toUInt64 then e.freeThen none else
+  if pos.toUInt64 + 2*n.toUInt64 + 2 >= LOCAL_BIT.toUInt64 then e.freeThen (pidx.freeThen none) else
   if ctx.flags &&& InductFlags.hasLargeElim == 0 then
-    let (e,h,r) ← paramLevels v e d.lparamsOff 7 7 n.toUInt64
-    return (e,⟨d.lparamsOff,n,pos,h,r,0,2221⟩)
+    match paramLevels v e d.lparamsOff 7 7 n.toUInt64 with
+    | none => pidx.freeThen none
+    | some (e,h,r) => return (e,pidx,⟨d.lparamsOff,n,pos,h,r,0,2221⟩)
   else
     let l := freshU v d 0 n.toUInt64
-    let (e,name) ← intern e 0 l
-    let e ← e.addAuxU32 name
-    let e ← copyParams v e d.lparamsOff n.toUInt64
-    let (e,u) ← appendLevel e ⟨LevelTag.param,name,0⟩
-    let e ← e.addAuxU32 u
-    let hash := mixHash64 2239 (labelHash 1723 l) &&& 0xffffffff
-    let (e,h,r) ← paramLevels v e d.lparamsOff 7 (mixHash64 7 hash) n.toUInt64
-    return (e,⟨pos,n+1,pos+n+1,h,r,u,hash ||| univParamBit⟩)
+    let (e,pidx,name) ← internFast e pidx 0 l
+    match e.addAuxU32 name with
+    | none => pidx.freeThen none
+    | some e =>
+      match copyParams v e d.lparamsOff n.toUInt64 with
+      | none => pidx.freeThen none
+      | some e =>
+        match appendLevel e ⟨LevelTag.param,name,0⟩ with
+        | none => pidx.freeThen none
+        | some (e,u) =>
+          match e.addAuxU32 u with
+          | none => pidx.freeThen none
+          | some e =>
+            let hash := mixHash64 2239 (labelHash 1723 l) &&& 0xffffffff
+            match paramLevels v e d.lparamsOff 7 (mixHash64 7 hash) n.toUInt64 with
+            | none => pidx.freeThen none
+            | some (e,h,r) => return (e,pidx,⟨pos,n+1,pos+n+1,h,r,u,hash ||| univParamBit⟩)
 
 def allocateNode (s : TcState) (t : ExprNode) : Result :=
   match s.storage with
@@ -1398,44 +1581,54 @@ def emitFamilies (v : EnvView) (e : Phase1Env) (s : TcState) (ctx : RecContext)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
-def freeName (e : Phase1Env) (name : UInt32) : Phase1Env × Bool :=
+def freeNameFast (e : Phase1Env) (pidx : Phase1Idx) (name : UInt32) :
+    Option (Phase1Env × Phase1Idx × Bool) :=
   let ⟨v,h,cs,wk,ns,ls,es,a,ia,bs⟩ := e
-  let (cs, pos) := QuotInit.find cs name (cs.len/12)
-  let ok := pos == cs.len
-  (QuotInit.rejoin v h cs wk ns ls es a ia bs,ok)
+  let ⟨nm, nSynced, cm, cSynced⟩ := pidx
+  match syncConstMap cs cm cSynced with
+  | none =>
+    h.freeThen (wk.freeThen (ns.freeThen (ls.freeThen (es.freeThen (a.freeThen (ia.freeThen (bs.freeThen
+      (nm.freeThen none))))))))
+  | some (cs, cm, cSynced) =>
+    let mask := cm.len - 1
+    let slot := (EnvView.mapStart name mask.toUInt32).toUInt64
+    let (cm, ok) := probeConstMap cm name slot mask cm.len
+    some (QuotInit.rejoin v h cs wk ns ls es a ia bs, Phase1Idx.rejoin nm nSynced cm cSynced, ok)
 
 /-- The first segment restores the original families. Nested keys use
 only that segment. The second restores recursors and the third restores
 constructor applications, using each nested head's own level arguments. -/
-def restoreFamilies (v : EnvView) (e : Phase1Env) (s : TcState) (d : Discharge)
-    (p i j : UInt32) (fuel : UInt64) : Output :=
-  if fuel = 0 then some (e,s,j) else
+def restoreFamilies (v : EnvView) (e : Phase1Env) (pidx : Phase1Idx) (s : TcState) (d : Discharge)
+    (p i j : UInt32) (fuel : UInt64) : Option (Phase1Env × Phase1Idx × TcState × UInt32) :=
+  if fuel = 0 then some (e,pidx,s,j) else
   let decl := d.ctx.block.decl
   let (s, name) := get s (p+Family.name)
   let (s, key) := get s (p+Family.key)
   let (s, x) := get s (p+Family.head)
   let (s, r) := restoreHead v s d key name false
   let (s, ok) := assign v s d i x r
-  if !ok then abortOutput e s else
+  if !ok then e.freeThen (pidx.freeThen (s.freeThen none)) else
   let parent := if i < decl.metaB then name else decl.nameId
   let label : Label := ⟨0x636572,3,if i < decl.metaB then 0 else i-decl.metaB+1⟩
-  match intern e parent label with
+  match internFast e pidx parent label with
   | none => s.freeThen none
-  | some (e, recName) =>
-    let (e, ok) := freeName e recName
-    if !ok then abortOutput e s else
-    let s := put s (p+Family.recName) recName
-    let (s, fn) := get s (p+Family.recFn)
-    let hash := labelHash (ExprHeader.nameHash (viewOfEnv v) parent) label
-    let (s, fnVal) := sectionConst v s d recName hash true
-    let (s, ok) := assign v s d (d.ctx.motives+i) fn fnVal
-    if !ok then abortOutput e s else
-    let (s, cs) := get s (p+Family.ctors)
-    let (s, nc) := get s (p+Family.count)
-    let (s, ok) := restoreCtors v s d cs key j nc.toUInt64
-    if !ok then abortOutput e s else
-    let (s, next) := get s (p+Family.next)
-    restoreFamilies v e s d next (i+1) (j+nc) (fuel-1)
+  | some (e, pidx, recName) =>
+    match freeNameFast e pidx recName with
+    | none => s.freeThen none
+    | some (e, pidx, ok) =>
+      if !ok then e.freeThen (pidx.freeThen (s.freeThen none)) else
+      let s := put s (p+Family.recName) recName
+      let (s, fn) := get s (p+Family.recFn)
+      let hash := labelHash (ExprHeader.nameHash (viewOfEnv v) parent) label
+      let (s, fnVal) := sectionConst v s d recName hash true
+      let (s, ok) := assign v s d (d.ctx.motives+i) fn fnVal
+      if !ok then e.freeThen (pidx.freeThen (s.freeThen none)) else
+      let (s, cs) := get s (p+Family.ctors)
+      let (s, nc) := get s (p+Family.count)
+      let (s, ok) := restoreCtors v s d cs key j nc.toUInt64
+      if !ok then e.freeThen (pidx.freeThen (s.freeThen none)) else
+      let (s, next) := get s (p+Family.next)
+      restoreFamilies v e pidx s d next (i+1) (j+nc) (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
 
@@ -1520,60 +1713,9 @@ def saveRaw (e : Phase1Env) (s : TcState) (id : UInt32) (t : ExprNode) : Output 
     let (s, _) := record s .unfold id x
     some (e,s,x)
 
-def reparent (v : KexpView) (e : Phase1Env) (id old newParent : UInt32) (fuel : UInt64) :
-    QuotInit.Added :=
-  if id == old then some (e,newParent) else
-  if id == 0 then some (e,0) else
-  if fuel = 0 then e.freeThen none else
-  let a := v.readName id
-  match reparent v e a.parent old newParent (fuel-1) with
-  | none => none
-  | some (e,parent) =>
-    if parent == a.parent then some (e,id)
-    else internComponent e parent ⟨a,⟨0,0,0⟩⟩
-termination_by fuel.toNat
-decreasing_by exact LambekStd.pred64_lt (by assumption)
-
-/-- Name.appendAfter modifies the base, preserving macro scopes. -/
-def baseName (v : KexpView) (id original : UInt32) (hasScopes : Bool) (fuel : UInt64) : UInt32 :=
-  if fuel = 0 then original else
-  let a := v.readName id
-  let off := v.bytePoolOff+a.a.toUInt64
-  if a.tag != NameTag.str then baseName v a.parent original hasScopes (fuel-1)
-  else if hasScopes then
-    if a.b == 2 && v.ro.readU16LE off == 0x405f then a.parent
-    else baseName v a.parent original hasScopes (fuel-1)
-  else if a.b == 4 && v.ro.readU32LE off == 0x6779685f then
-    baseName v a.parent original true (fuel-1)
-  else original
-termination_by fuel.toNat
-decreasing_by all_goals exact LambekStd.pred64_lt (by assumption)
-
-def resolveBinder (v : KexpView) (e : Phase1Env) (kind arg parent : UInt32) : QuotInit.Added :=
-  if kind == BinderName.major then intern e 0 ⟨116,1,0⟩
-  else if kind == BinderName.motive then intern e 0 ⟨0x657669746f6d,6,arg⟩
-  else if kind == BinderName.minor then reparent v e arg parent 0 arg.toUInt64
-  else
-    let base := baseName v arg arg false arg.toUInt64
-    let a := v.readName base
-    let suffix : Label := ⟨0x68695f,3,0⟩
-    let part := if a.tag == NameTag.str then a else NameRec.mk NameTag.str base 0 0
-    match internComponent e part.parent ⟨part,suffix⟩ with
-    | none => none
-    | some (e,x) => reparent v e arg base x arg.toUInt64
-
 def saveNode (e : Phase1Env) (s : TcState) (id : UInt32) (t : ExprNode) : Output :=
   if t.a < LOCAL_BIT || (t.tag != ExprTag.forallE && t.tag != ExprTag.lam) then saveRaw e s id t else
-  let off := t.a &&& ID_MASK
-  let (s, hit) := get s (off+3)
-  if hit != 0 then saveRaw e s id {t with a := hit} else
-  let (s, kind) := get s off
-  let (s, arg) := get s (off+1)
-  let (s, parent) := get s (off+2)
-  let ⟨v,h,cs,wk,ns,ls,es,a,ia,bs⟩ := e
-  match resolveBinder v (QuotInit.rejoin v h cs wk ns ls es a ia bs) kind arg parent with
-  | none => s.freeThen none
-  | some (e,name) => saveRaw e (put s (off+3) name) id {t with a := name}
+  saveRaw e s id {t with a := 0}
 
 /-- Relocate just the reachable sub-DAG. The worker has left checking
 mode, so its freshly cleared unfold table can memoize the renaming.
@@ -1699,90 +1841,99 @@ def bindTarget (v : EnvView) (s : TcState) (d : Discharge) : Decision :=
   let (s, u) := allocateNode s ⟨hdr,ExprTag.sort,d.us.motive,0,0,0,0⟩
   assign v s d (d.count-1) d.ctx.target u
 
-def publish (v : EnvView) (e : Phase1Env) (s : TcState) (ctx : RecContext) : Output :=
+def publish (v : EnvView) (e : Phase1Env) (pidx : Phase1Idx) (s : TcState) (ctx : RecContext) :
+    Option (Phase1Env × Phase1Idx × TcState × UInt32) :=
   let (s, first) := get s Q.first
   let decl := ctx.block.decl
-  match universes v e ctx with
+  match universes v e pidx ctx with
   | none => s.freeThen none
-  | some (e,us) =>
+  | some (e,pidx,us) =>
     let k := ctx.motives+ctx.pre.len+(if us.motive == 0 then 0 else 1)
     let (s, off) := reserveSlice s (2*k)
-    if off == NONE_ID then abortOutput e s else
+    if off == NONE_ID then e.freeThen (pidx.freeThen (s.freeThen none)) else
     let d : Discharge := ⟨ctx,us,off,off+k,k⟩
     let (s, ok) := bindTarget v s d
-    if !ok then abortOutput e s else
+    if !ok then e.freeThen (pidx.freeThen (s.freeThen none)) else
     match emitFamilies v e s ctx first decl.valExprId decl.metaB.toUInt64 with
-    | none => none
+    | none => pidx.freeThen none
     | some (e,s,_) =>
-      match restoreFamilies v e s d first 0 (2*ctx.motives) ctx.motives.toUInt64 with
+      match restoreFamilies v e pidx s d first 0 (2*ctx.motives) ctx.motives.toUInt64 with
       | none => none
-      | some (e,s,_) => emitRecursors v e (clearMemo s) d first ctx.motives.toUInt64
+      | some (e,pidx,s,_) =>
+        match emitRecursors v e (clearMemo s) d first ctx.motives.toUInt64 with
+        | none => pidx.freeThen none
+        | some (e,s,r) => some (e,pidx,s,r)
 
-def tryAddInductive (view : EnvView) (env : Phase1Env) (st : TcState) (idx : UInt32)
-    (fuel : UInt64) : Attempt :=
+def tryAddInductive (view : EnvView) (env : Phase1Env) (pidx : Phase1Idx) (st : TcState)
+    (idx : UInt32) (fuel : UInt64) : Attempt :=
   let d := view.readDecl idx
   let s := st.beginDecl idx d.lparamsOff d.lparamsLen (d.metaA != 0)
   let (s, q) := reserveSlice s Q.size
   let (s, params) := allocBinders s d.typeExprId
-  if q != 0 || params == NONE_ID || d.kind != DeclKind.induct then some (env,s,false) else
+  if q != 0 || params == NONE_ID || d.kind != DeclKind.induct then some (env,pidx,s,false) else
   let b : Block := ⟨d,⟨params,d.typeExprId⟩,idx,fuel⟩
   let (s, checked) := validate view s b
   match checked with
-  | none => some (env,s,false)
+  | none => some (env,pidx,s,false)
   | some ctx =>
-    match publish view env s ctx with
+    match publish view env pidx s ctx with
     | none => none
-    | some (env,s,_) => some (env,s,true)
+    | some (env,pidx,s,_) => some (env,pidx,s,true)
 
 /-- The sealed prefix and the live builder agree on every successful
 lookup. A negative lookup invalidates the entire attempt, including any
 cached answers. A retry therefore starts a new worker generation. -/
-def runWaveLoop (view : EnvView) (env : Phase1Env) (st : TcState)
-    (quotInit dirty : Bool) (idx snapCount : UInt32) (fuel : UInt64) : WaveStep :=
-  if idx == view.numDecls then .done env st.reset quotInit snapCount else
-  if fuel = 0 then env.freeThen (st.freeThen .failed) else
+def runWaveLoop (view : EnvView) (env : Phase1Env) (pidx : Phase1Idx) (st : TcState)
+    (quotInit dirty : Bool) (idx snapCount : UInt32) (mask tried fuel : UInt64) : WaveStep :=
+  if idx == view.numDecls then .done env pidx st.reset quotInit snapCount mask tried else
+  if fuel = 0 then env.freeThen (pidx.freeThen (st.freeThen .failed)) else
   let d := view.readDecl idx
   if d.kind == DeclKind.quot then
     match addQuot env idx quotInit with
-    | none => st.freeThen .failed
+    | none => pidx.freeThen (st.freeThen .failed)
     | some (env, q) =>
-      if !quotInit then .resnap env st q (idx+1) snapCount
-      else runWaveLoop view env st q dirty (idx+1) snapCount (fuel-1)
+      if !quotInit then .resnap env pidx st q (idx+1) snapCount mask tried
+      else runWaveLoop view env pidx st q dirty (idx+1) snapCount mask tried (fuel-1)
   else if d.kind == DeclKind.induct then
-    match tryAddInductive view env st idx fuel with
+    match tryAddInductive view env pidx st idx fuel with
     | none => .failed
-    | some (env, st, ok) =>
-      if ok then runWaveLoop view env st quotInit true (idx+1) snapCount (fuel-1)
-      else if dirty then .resnap env st quotInit idx snapCount
-      else env.freeThen (st.freeThen .failed)
-  else runWaveLoop view env st quotInit dirty (idx+1) snapCount (fuel-1)
+    | some (env, pidx, st, ok) =>
+      if ok then runWaveLoop view env pidx st quotInit true (idx+1) snapCount mask tried (fuel-1)
+      else if dirty then .resnap env pidx st quotInit idx snapCount mask tried
+      else env.freeThen (pidx.freeThen (st.freeThen .failed))
+  else runWaveLoop view env pidx st quotInit dirty (idx+1) snapCount mask tried (fuel-1)
 termination_by fuel.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
-@[noinline] def runWaveWithSnap (snapBuf : LinBuf) (env : Phase1Env) (st : TcState)
-    (quotInit : Bool) (idx snapCount : UInt32) (fuel : UInt64) : WaveStep :=
+@[noinline] def runWaveWithSnap (snapBuf : LinBuf) (env : Phase1Env) (pidx : Phase1Idx)
+    (st : TcState) (quotInit : Bool) (idx snapCount : UInt32) (mask tried fuel : UInt64) :
+    WaveStep :=
   let view := EnvView.ofDelta snapBuf.toRoBytes env.src.ro env.src.baseHdrs
-  let st := {st with magicMask := AxiomCheck.computeMagicMask view}
-  runWaveLoop view env st quotInit false idx snapCount fuel
+  let (mask, tried) := AxiomCheck.updateMagicMask view mask tried
+  let st := {st with magicMask := mask}
+  runWaveLoop view env pidx st quotInit false idx snapCount mask tried fuel
 
-def runPhase1Wavefronts (env : Phase1Env) (st : TcState) (quotInit : Bool)
-    (idx snapCount : UInt32) (fuel : UInt64) : Option (Phase1Env × TcState × Bool × UInt32) :=
-  if fuel = 0 then env.freeThen (st.freeThen none) else
+def runPhase1Wavefronts (env : Phase1Env) (pidx : Phase1Idx) (st : TcState) (quotInit : Bool)
+    (idx snapCount : UInt32) (mask tried fuel : UInt64) :
+    Option (Phase1Env × TcState × Bool × UInt32 × UInt64 × UInt64) :=
+  if fuel = 0 then env.freeThen (pidx.freeThen (st.freeThen none)) else
   match env.snapshotDelta with
-  | none => st.freeThen none
+  | none => pidx.freeThen (st.freeThen none)
   | some (env, b) =>
-    match runWaveWithSnap b env st quotInit idx (snapCount+1) fuel with
+    match runWaveWithSnap b env pidx st quotInit idx (snapCount+1) mask tried fuel with
     | .failed => none
-    | .done env st q n => some (env, st, q, n)
-    | .resnap env st q i n => runPhase1Wavefronts env st q i n (fuel-1)
+    | .done env pidx st q n m t => pidx.freeThen (some (env, st, q, n, m, t))
+    | .resnap env pidx st q i n m t => runPhase1Wavefronts env pidx st q i n m t (fuel-1)
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 /-- Process the complete declaration stream. Return the live builder,
-a cleared worker, the quotient initialization bit and snapshot count.
-The caller owns the final sealing operation. -/
+a cleared worker, the quotient initialization bit, snapshot count,
+and incrementally verified magic mask / tried mask. -/
 def runPhase1 (env : Phase1Env) (st : TcState) (fuel : UInt64) :
-    Option (Phase1Env × TcState × Bool × UInt32) :=
-  runPhase1Wavefronts env st false 0 0 fuel
+    Option (Phase1Env × TcState × Bool × UInt32 × UInt64 × UInt64) :=
+  match Phase1Idx.alloc env.src with
+  | none => env.freeThen (st.freeThen none)
+  | some pidx => runPhase1Wavefronts env pidx st false 0 0 0 0 fuel
 
 end LambekKernel.Inductive
