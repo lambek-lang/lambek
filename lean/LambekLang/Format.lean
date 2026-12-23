@@ -3,10 +3,23 @@ namespace LambekLang
 open Ast
 
 private def join := String.intercalate ", "
+private def tokens (ts : Tokens) : String := Id.run do
+  let mut s := ""
+  let mut prev := ""
+  for t in ts do
+    if !s.isEmpty && !t.startsWith "." && !["[", "(", "..", "+"].contains prev && !["+", ",", ":", ";", "[", "]", "(", ")"].contains t then
+      s := s ++ " "
+    s := s ++ t
+    prev := t
+  return s
+
+private def brackets (xs : List String) := if xs.isEmpty then "" else "[" ++ join xs ++ "]"
+
 private partial def showTy : Ty → String
   | .u8 => "U8" | .u16 => "U16" | .u32 => "U32" | .u64 => "U64"
   | .bool => "Bool" | .unit => "Unit"
   | .named x => x
+  | .applied h args => h ++ "[" ++ tokens args ++ "]"
   | .slice c elem => s!"Slice@{c}[{showTy elem}]"
   | .idx p => s!"Index[{p}]"
 
@@ -29,6 +42,11 @@ partial def showExpr (full : Bool) (e : Expr) (nested := false) : String :=
   | .boolLit b => if b then "true" else "false"
   | .str s => escapeString s
   | .call f args => f ++ "(" ++ join (args.map (showExpr full ·)) ++ ")"
+  | .op f is args zs ws =>
+    f ++ brackets (is.map tokens) ++
+      (if f == "static_ptr" && args.isEmpty then "" else "(" ++ join (args.map (showExpr full ·)) ++ ")") ++
+      (if zs.isEmpty then "" else " zero(" ++ join (zs.map (showExpr full ·)) ++ ")") ++
+      (if ws.isEmpty then "" else " wits" ++ brackets (ws.map tokens))
   | .get p i => if full then s!"slice_get[U32]({p}, {i})" else s!"{p}[{i}]"
   | .unary op x => op ++ showExpr full x true
   | .bin op x y =>
@@ -54,16 +72,6 @@ def fnIo (f : FnDecl) : String :=
     | _ => none with
   | some x => x
   | none => ""
-
-private def tokens (ts : Tokens) : String := Id.run do
-  let mut s := ""
-  let mut prev := ""
-  for t in ts do
-    if !s.isEmpty && !t.startsWith "." && !["[", "("].contains prev && ![",", ":", ";", "[", "]", "(", ")"].contains t then
-      s := s ++ " "
-    s := s ++ t
-    prev := t
-  return s
 
 private def indent (n : Nat) := String.ofList (List.replicate (4*n) ' ')
 private def parens (s : String) := "(" ++ s ++ ")"
@@ -272,27 +280,72 @@ private def rhsType (m : Ast.Module) (env : List (String × Ty)) : Expr → Ty
   | .call f _ => ((m.funcs.find? (·.name == f)).map (·.result)).getD .u64
   | _ => .u64
 
-private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (region own ioOwn : String)
+private def fieldsText (fs : Fields) := parens (join (fs.map fun (x,t) => typed x t))
+private def quantText (q : Quant) := brackets (q.map fun (x,t) => x ++ ": " ++ t)
+private def sigText (s : Signature) :=
+  s.name ++ quantText s.quant ++ fieldsText s.params ++ " -> " ++ parens (join (s.results.map showTy))
+
+private def tables (m : Ast.Module) : String := Id.run do
+  let mut out := ""
+  for s in m.sigs do out := out ++ "\nsig " ++ sigText s ++ capRail s.caps ++ "\n"
+  for p in m.packs do
+    out := out ++ "\n" ++ (if p.copy then "copy " else "") ++ "pack " ++ p.name ++ quantText p.pools ++
+      s!" by {tokens p.disc} slots {p.slots}" ++ (if p.send then "" else " nosend") ++
+      (if p.sync then "" else " nosync") ++ " {\n"
+    for a in p.arms do
+      out := out ++ indent 1 ++ a.name ++ quantText a.quant ++ fieldsText a.vals ++
+        (if a.zero.isEmpty then "" else " zero" ++ fieldsText a.zero) ++ capRail a.caps ++ "\n"
+    out := out ++ "}\n"
+  for d in m.layouts do
+    let disc := match d.disc with
+      | ["tag",off,":",w] => s!" by tag {off} : {w}"
+      | ["unit"] => ""
+      | ts => " by " ++ tokens ts
+    out := out ++ "\nlayout " ++ d.name ++ quantText d.pools ++ s!" align {d.align} size {d.size}" ++
+      disc ++ " {\n"
+    for a in d.arms do
+      let fs := a.fields.map fun (x,n,t) => s!"{x} @{n} : {showTy t}"
+      if d.disc == ["unit"] then
+        for f in fs do out := out ++ indent 1 ++ f ++ ",\n"
+      else
+        out := out ++ indent 1 ++ s!"{a.name} = {a.tag} " ++ "{" ++
+          (if fs.isEmpty then "" else " " ++ join fs ++ " ") ++ "}\n"
+    out := out ++ "}\n"
+  for d in m.statics do
+    out := out ++ s!"\nstatic {d.name} align {d.align} : {showTy d.elem} = bytes " ++ escapeString d.hex ++
+      (if d.relocs.isEmpty then "" else " relocs " ++ parens (join (d.relocs.map tokens))) ++ "\n"
+  for d in m.externs do
+    out := out ++ "\nextern " ++ escapeString d.cc ++ " fn " ++ sigText d.sig ++
+      (if d.stack == 0 then "" else s!" stack {d.stack}") ++ capRail d.sig.caps ++ "\n"
+  return out
+
+private def bindingText (b : Binding) := (b.2.map (typed b.1)).getD b.1
+private def tupleText (xs : List String) := if xs.length == 1 then join xs else parens (join xs)
+
+private partial def bodyText (m : Ast.Module) (full dataMode : Bool) (depth : Nat) (region own ioOwn : String)
     (env : List (String × Ty)) (xs : List Stmt) : String := Id.run do
   let mut locals := env
   let mut owner := own
   let mut out := ""
   let fmt := fun e => showExpr full e
   for .node c r body in xs do
-    let mut cap := if full then capForm m owner region ioOwn c else []
+    let mut cap := if dataMode then r.cap else if full then capForm m owner region ioOwn c else []
     let mut subOwner := owner
     let mut inner := locals
     let mut block := false
     let mut arm := false
     let head ← match c with
-      | .bind (x, explicitTy) e => do
-        let t := explicitTy.getD (rhsType m locals e)
-        locals := (x, t) :: locals
-        pure ((if full then typed x t else x) ++ " := " ++ fmt e)
+      | .bind bs e => do
+        match dataMode,bs with
+        | false,[(x,explicitTy)] =>
+          let t := explicitTy.getD (rhsType m locals e)
+          locals := (x, t) :: locals
+          pure ((if full then typed x t else x) ++ " := " ++ fmt e)
+        | _,_ => pure (tupleText (bs.map bindingText) ++ " := " ++ fmt e)
       | .store p i e => pure s!"{p}[{i}] = {fmt e}"
       | .eval e@(.call "free_u32_buf" _) => do cap := r.cap; owner := ""; pure (fmt e)
       | .eval e => pure (fmt e)
-      | .ret e => pure ("return" ++ (e.map (" " ++ fmt ·)).getD "")
+      | .ret es => pure ("return" ++ if es.isEmpty then "" else " " ++ tupleText (es.map fmt))
       | .next args => pure ("continue(" ++ join (args.map fmt) ++ ")")
       | .loop args => do
         block := true
@@ -309,11 +362,12 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
       | .test e => do block := true; pure ("if " ++ fmt e)
       | .otherwise => do block := true; pure "else"
       | .inspect e => do block := true; pure ("match " ++ fmt e)
-      | .arm a => do
+      | .arm label ns bs => do
         arm := true
         cap := r.cap
         subOwner := cap.getLast?.getD owner
-        pure ("case " ++ (a.map (fun p => s!"Some({p})")).getD "None" ++ " =>")
+        pure ("case " ++ label ++ brackets ns ++
+          (if bs.isEmpty then "" else parens (join (bs.map bindingText))) ++ " =>")
     let pad := indent (if arm then depth-1 else depth)
     let inlineSpec := if !block && !r.spec.isEmpty then "  ## " ++ String.intercalate "; " (r.spec.map annotation) else ""
     out := (if c == .otherwise then (out.dropEnd 1).toString ++ " " else out ++ pad) ++ head ++
@@ -321,13 +375,15 @@ private partial def bodyText (m : Ast.Module) (full : Bool) (depth : Nat) (regio
     if block && !r.spec.isEmpty then
       out := out ++ stackedSpec (depth + 1) r.spec
     if block || arm then
-      out := out ++ bodyText m full (if arm then depth else depth+1) region subOwner ioOwn inner body
+      out := out ++ bodyText m full dataMode (if arm then depth else depth+1) region subOwner ioOwn inner body
     if block then out := out ++ pad ++ "}\n"
   return out
 
 private def render (m : Ast.Module) (full : Bool) : String := Id.run do
   let mut out := "package " ++ m.pkg ++ "\n"
   if !m.specs.isEmpty then out := out ++ "\n" ++ String.intercalate "\n" (m.specs.map specText)
+  out := out ++ tables m
+  let dataMode := m.isData
   for f in m.funcs do
     let regs := f.effectiveRegions
     let c := regs.headD ""
@@ -335,16 +391,16 @@ private def render (m : Ast.Module) (full : Bool) : String := Id.run do
     let ioOwn := fnIo f
     let caps := joinComma ((if c.isEmpty then [] else [memDecl c memOwn]) ++
                            (if ioOwn.isEmpty then [] else [ioDecl ioOwn]))
-    let regText := if full && !regs.isEmpty then
+    let regText := if !f.quant.isEmpty then quantText f.quant else if full && !regs.isEmpty then
         "[" ++ join (regs.map (· ++ ": Region")) ++ "]"
       else ""
     let args := join (f.params.map fun (x, t) => typed x t)
     out := out ++ "\n" ++ (if f.publicFn then "pub " else "") ++ "fn " ++ f.name ++
       regText ++ "(" ++ args ++ ")" ++
-      (if f.results.isEmpty then "" else " -> " ++ join (f.results.map showTy)) ++ " {" ++
-      capRail (if full && !caps.isEmpty then caps ++ ["->"] ++ caps else caps) ++ "\n" ++
+      (if f.results.isEmpty then "" else " -> " ++ tupleText (f.results.map showTy)) ++ " {" ++
+      capRail (if dataMode then f.rail.cap else if full && !caps.isEmpty then caps ++ ["->"] ++ caps else caps) ++ "\n" ++
       stackedSpec 1 f.rail.spec ++
-      bodyText m full 1 c memOwn ioOwn f.params f.body ++ "}\n"
+      bodyText m full dataMode 1 c memOwn ioOwn f.params f.body ++ "}\n"
   return out
 
 def formatExpand (m : Ast.Module) := render m true

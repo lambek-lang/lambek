@@ -1,3 +1,4 @@
+import LambekLang.DataLower
 import LambekLang.PSTT.Discharger
 
 /-! Verification condition generator for `.lbk` runtime functions.
@@ -333,6 +334,7 @@ private partial def evalExpr (e : Ast.Expr) (railCaps : Ast.Tokens := []) : M Te
     if ["+", "-", "*", ">>", "<<"].contains op then return Term.prim op (.val tx) [x, y]
     if ["&", "|", "^"].contains op then return ← bindFreshVar "bit" tx
     throw s!"unsupported runtime operator {op}"
+  | .op f .. => throw s!"unsupported data operation in contract: {f}"
   | .call "U64" [a] => castWordTerm "U64" .u64 (← evalExpr a)
   | .call "U32" [a] => castWordTerm "U32" .u32 (← evalExpr a)
   | .call "U16" [a] => castWordTerm "U16" .u16 (← evalExpr a)
@@ -442,9 +444,9 @@ private partial def stmtsMutateCap (astMod : Ast.Module) (checked : CheckedModul
     let here := match cmd with
       | .store p _ e => capOfSlice.lookup p == some capName ||
                         exprCallsMut astMod checked capOfSlice capName e
-      | .bind _ e | .eval e | .ret (some e) | .test e | .inspect e =>
+      | .bind _ e | .eval e | .test e | .inspect e =>
         exprCallsMut astMod checked capOfSlice capName e
-      | .next es => es.any (exprCallsMut astMod checked capOfSlice capName)
+      | .ret es | .next es => es.any (exprCallsMut astMod checked capOfSlice capName)
       | .loop xs => xs.any fun (_, e) => exprCallsMut astMod checked capOfSlice capName e
       | .narrow _ e _ => exprCallsMut astMod checked capOfSlice capName e
       | _ => false
@@ -461,7 +463,7 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
     | _ => pure ()
     let idx := path.getLastD 0
     match cmd with
-    | .bind (x, _) e =>
+    | .bind [(x, _)] e =>
       let v ← evalExpr e rail.cap
       modify fun s => { s with env := (x, v) :: s.env }
       verifyStmts (path.dropLast ++ [idx + 1]) tail
@@ -479,8 +481,9 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
       verifyStmts (path.dropLast ++ [idx + 1]) tail
     | .ret optE =>
       let retTerm ← match optE with
-        | some e => do pure (some (← evalExpr e rail.cap))
-        | none => pure none
+        | [e] => do pure (some (← evalExpr e rail.cap))
+        | [] => pure none
+        | _ => throw "multi-value postconditions require tuple reasoning"
       let s ← get
       for ens in s.cf.ensures do
         let goal ← liftM (instantiate s.entryVars s.env s.entryCaps s.curCaps retTerm ens)
@@ -606,17 +609,17 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
         else
           proveAuto "loop decreases" (form "<" m1 m0)
     | .inspect (.call "alloc_u32_buf" [sizeE]) =>
-      unless body.length == 2 && body.any (· matches .node (.arm none) ..) &&
-          body.any (· matches .node (.arm (some _)) ..) do throw "expected exactly None and Some(p)"
+      unless body.length == 2 && body.any (· matches .node (.arm "None" [] []) ..) &&
+          body.any (· matches .node (.arm "Some" [] [(_,none)]) ..) do throw "expected exactly None and Some(p)"
       let sizeVal ← evalExpr sizeE
       let saved ← get
       for (arm, armIdx) in body.zipIdx do
         set { saved with floor := (← get).floor, pending := (← get).pending,
                          vcsChecked := (← get).vcsChecked, freshId := (← get).freshId }
         match arm with
-        | .node (.arm none) _ noBody =>
+        | .node (.arm "None" [] []) _ noBody =>
           verifyStmts (path ++ [armIdx, 0]) noBody
-        | .node (.arm (some p)) sr yesBody =>
+        | .node (.arm "Some" [] [(p,none)]) sr yesBody =>
           let [_, ",", m] := sr.cap
             | throw s!"{saved.fn.name}: expected # base, mem on Some({p})"
           let mVar ← bindFreshVar m (.seq .u32)
@@ -636,7 +639,7 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
           }
           verifyStmts (path ++ [armIdx, 0]) yesBody
         | _ => throw s!"{saved.fn.name}: expected None/Some arms on alloc_u32_buf"
-    | .otherwise | .arm _ | .inspect _ =>
+    | .bind .. | .otherwise | .arm .. | .inspect _ =>
       throw s!"{ (← get).fn.name }: unexpected statement form in FuncVC"
 
 private def isRuntimeHandle : Ty → Bool
@@ -703,6 +706,16 @@ private def checkAcyclic (fs : List Ast.FnDecl) : Res Unit := do
     `decreases` measures, and `unreachable by` justifications. -/
 def verifyModule (astMod : Ast.Module) (checked : CheckedModule) : Res AuditResult := do
   checkAcyclic astMod.funcs
+  if astMod.isData then
+    if astMod.funcs.isEmpty then
+      let (_,p) ← Data.declarations astMod 0
+      let some env := LambekSpec.Verify.index p | throw "invalid declaration index"
+      unless LambekSpec.Verify.schemaOK env && LambekSpec.Verify.packsOK env &&
+          p.sigs.all (LambekSpec.Verify.validSig env ·.2) &&
+          p.externs.all (LambekSpec.Verify.validSig env ·.sig) &&
+          p.statics.all (LambekSpec.Verify.staticOK env) do throw "invalid LIR declarations"
+    else discard (Data.program astMod 0)
+    if Check.lirOnly astMod then return {}
   let mut floor := PolicyFloor.none
   let mut pending := 0
   let mut vcsChecked := 0

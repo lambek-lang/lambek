@@ -12,8 +12,12 @@ private partial def runtimeTy (c : Context) : Ast.Ty → Res Ty
   | .u32 => pure .u32
   | .u64 | .idx _ => pure .u64
   | .slice r elem => return .data ("Slice@" ++ r) [← runtimeTy c elem]
-  | .named n =>
-    if n.startsWith "Ptr@" then pure (.data n [.u32]) else throw s!"unknown runtime type {n}"
+  | .named "NzU64" => pure (.data "NzU64" [])
+  | .applied head _ =>
+    if ["Ptr","Len","Idx","Cut","IsOne","EqPos","LtPos","Align","FnPtr"].contains
+        ((head.splitOn "@").headD "") then pure (.data head [])
+    else throw s!"unknown runtime type {head}"
+  | .named n => throw s!"unknown runtime type {n}"
 
 private def resultTy (c : Context) : List Ast.Ty → Res Ty
   | [] => pure .unit
@@ -30,6 +34,10 @@ private def checkExprBoundary (gs scope : List String) : Ast.Expr → Res Unit
     for x in [p,i] do
       if gs.contains x && !scope.contains x then throw s!"ghost reference at runtime: {x}"
   | .unary _ a => checkExprBoundary gs scope a
+  | .op f _ args zs _ => do
+    if gs.contains f then throw s!"ghost reference at runtime: {f}"
+    for a in args do checkExprBoundary gs scope a
+    for a in zs do checkExprBoundary gs scope a
   | .call f args => do
     if gs.contains f || ((Ty.base f).isSome && (runtimeCast f).isNone) then
       throw s!"ghost reference at runtime: {f}"
@@ -160,6 +168,7 @@ private def runtimeExpr (c : Context) (fs : List Ast.FnDecl) : Ast.Expr → Res 
   | .bin op a _ =>
     if op == "/" || op == "%" then throw s!"unsupported runtime operator {op}" else
     if ["<", "<=", ">", ">=", "==", "!="].contains op then pure .bool else runtimeExpr c fs a
+  | .op n .. => throw s!"unsupported data operation in contract: {n}"
   | .call "write_stdout" _ => pure .u64
   | .call n _ => do
     if let some t := runtimeCast n then return t
@@ -206,12 +215,12 @@ private def scan (fuel : Nat) (c : Context) (fs : List Ast.FnDecl) (reqLabels : 
       let mut localCtx := ctx
       let mut localCaps := live
       match cmd with
-      | .bind b e => ctx := { ctx with vars := (← localBinding ctx fs b e) :: ctx.vars }
+      | .bind [b] e => ctx := { ctx with vars := (← localBinding ctx fs b e) :: ctx.vars }
       | .loop args =>
         for (b, e) in args do
           localCtx := { localCtx with vars := (← localBinding ctx fs b e) :: localCtx.vars }
       | .narrow b .. => localCtx := { localCtx with vars := (b.1, .u64) :: localCtx.vars }
-      | .arm (some p) =>
+      | .arm "Some" [] [(p,none)] =>
         if let [_, ",", m] := rail.cap then
           localCaps := (m, ⟨.unique, .seq .u32, p⟩) :: live
           localCtx := { localCtx with vars := (p, .data ("Slice@" ++ p) [.u32]) :: localCtx.vars }
@@ -231,6 +240,14 @@ private def scan (fuel : Nat) (c : Context) (fs : List Ast.FnDecl) (reqLabels : 
         for (x, cap) in after do
           if cap.regime == .consumed then live := consume live [x]
     return (sites, live)
+
+private partial def annotated : Ast.Stmt → Bool
+  | .node _ r body => !r.spec.isEmpty || body.any annotated
+
+/-- With no function obligations the LIR verifier checks the entire data
+    module. Never suppress a precondition at a call or an annotated site. -/
+def lirOnly (m : Ast.Module) : Bool :=
+  m.isData && m.funcs.all fun f => f.rail.spec.isEmpty && !f.body.any annotated
 
 def checkFunc (c : Context) (fs : List Ast.FnDecl) (fn : Ast.FnDecl) : Res CheckedFunc := do
   let s ← snapshots c fn

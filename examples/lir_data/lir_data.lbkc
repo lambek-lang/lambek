@@ -1,0 +1,229 @@
+package lir_data
+
+sig UnaryU64(x: U64) -> (U64)
+
+copy pack FnBox by unit slots 1 {
+    Fn(f: FnPtr[UnaryU64])
+}
+
+pack OptBox by niche_null(0) slots 1 {
+    None()
+    Some[c: Cell, lo: Pos, hi: Pos](p: Ptr@c[U64, lo..hi]) zero(one: IsOne[8, lo..hi])  # b: Base@c[lo..hi], m: Memory@c[Unique; U64, lo..hi]
+}
+
+copy pack EitherU64 by tag slots 1 {
+    Left(x: U64)
+    Right(y: U64)
+}
+
+layout Pt align 8 size 16 {
+    x @0 : U64,
+    y @8 : U64,
+}
+
+layout Color align 1 size 1 by tag @0 : U8 {
+    Red = 0 {}
+    Green = 1 {}
+    Blue = 2 {}
+}
+
+static Vtable align 8 : FnBox = bytes "0000000000000000" relocs (fn_ptr(0, add5))
+
+fn point() -> U64 {
+    (bytes, raw, al) := push_stack(16, 8)  # top -> top, frame, mem
+    match br_div_len[16](bytes) {
+    case Divisible(n) =>
+        match br_uncons_len(n) {
+        case Empty(eq) =>
+            pop_stack(raw)  # top, frame, mem -> top
+            return 0
+        case Cons(head, tail) =>
+            match br_uncons_len(tail) {
+            case Empty(eq) =>
+                one := cast_pos_val(eq, head)
+                p := cast_mem[Pt](raw, al, n)  # mem -> pt
+                split_fields(one)  # pt -> x, y
+                (px, ox) := ptr_field[Pt, x](p, one)
+                (py, oy) := ptr_field[Pt, y](p, one)
+                put(px, ox, 18)  # x -> x
+                put(py, oy, 20)  # y -> y
+                store(py, oy, 24)  # y
+                a := load(px, ox)  # x
+                b := load(py, oy)  # y
+                join_fields[Pt](one)  # x, y -> pt
+                drop_mem()  # pt -> empty
+                buf := uncast_mem(p)  # empty -> rawMem
+                pop_stack(buf)  # top, frame, rawMem -> top
+                return a + b
+            case Cons(second, more) =>
+                pop_stack(raw)  # top, frame, mem -> top
+                return 0
+            }
+        }
+    case Remainder =>
+        pop_stack(raw)  # top, frame, mem -> top
+        return 0
+    }
+}
+
+fn color() -> U64 {
+    (bytes, raw, al) := push_stack(1, 1)  # top -> top, frame, mem
+    match br_uncons_len(bytes) {
+    case Empty(eq) =>
+        pop_stack(raw)  # top, frame, mem -> top
+        return 0
+    case Cons(head, tail) =>
+        match br_uncons_len(tail) {
+        case Empty(eq) =>
+            one := cast_pos_val(eq, head)
+            p := cast_mem[Color](raw, al, bytes)  # mem -> color
+            split_uninit_variant[Color, Green](one)  # color -> tag
+            put_tag[Color, Green](p, one)  # tag -> tag
+            join_variant[Color, Green](one)  # tag -> color
+            match br_match[Color](p, one) {  # color
+            case Red =>  # tag
+                join_variant[Color, Red](one)  # tag -> color
+                drop_mem()  # color -> empty
+                buf := uncast_mem(p)  # empty -> mem
+                pop_stack(buf)  # top, frame, mem -> top
+                return 0
+            case Green =>  # tag
+                join_variant[Color, Green](one)  # tag -> color
+                drop_mem()  # color -> empty
+                buf := uncast_mem(p)  # empty -> mem
+                pop_stack(buf)  # top, frame, mem -> top
+                return 1
+            case Blue =>  # tag
+                join_variant[Color, Blue](one)  # tag -> color
+                drop_mem()  # color -> empty
+                buf := uncast_mem(p)  # empty -> mem
+                pop_stack(buf)  # top, frame, mem -> top
+                return 2
+            }
+        case Cons(second, more) =>
+            pop_stack(raw)  # top, frame, mem -> top
+            return 0
+        }
+    }
+}
+
+fn box() -> U64 {
+    empty := mk_pack[OptBox, None]()  # -> opt
+    match br_open_pack[OptBox](empty) {  # opt
+    case None =>
+        match br_nz(8) {
+        case Nonzero(size: NzU64) =>
+            match alloc_cell[8](size, 8) {
+            case Some[cell, start, end](bytes, raw, al) =>  # mem, base
+                match br_div_len[8](bytes) {
+                case Divisible(n) =>
+                    match br_uncons_len(n) {
+                    case Empty(eq) =>
+                        free_cell(raw)  # base, mem
+                        return 0
+                    case Cons(head, tail) =>
+                        match br_uncons_len(tail) {
+                        case Empty(eq) =>
+                            one := cast_pos_val(eq, head)
+                            p := cast_mem[U64](raw, al, n)  # mem -> word
+                            put(p, one, 34)  # word -> word
+                            slot := mk_pack[OptBox, Some](p) zero(one) wits[c := cell, lo := start, hi := end]  # base, word -> opt
+                            match br_open_pack[OptBox](slot) {  # opt
+                            case None =>
+                                return 0
+                            case Some[c, lo, hi](q, oq) =>  # b, m
+                                result := load(q, oq)  # m
+                                drop_mem()  # m -> u
+                                buf := uncast_mem(q)  # u -> mem
+                                free_cell(buf)  # b, mem
+                                return result
+                            }
+                        case Cons(second, more) =>
+                            free_cell(raw)  # base, mem
+                            return 0
+                        }
+                    }
+                case Remainder =>
+                    free_cell(raw)  # base, mem
+                    return 0
+                }
+            case None =>
+                return 0
+            }
+        case Zero =>
+            return 0
+        }
+    case Some[c, lo, hi](q, oq) =>  # b, m
+        x := take(q, oq)  # m -> u
+        buf := uncast_mem(q)  # u -> mem
+        free_cell(buf)  # b, mem
+        return x
+    }
+}
+
+fn either() -> U64 {
+    (tag, slot) := mk_pack[EitherU64, Right](42)
+    match br_open_pack[EitherU64](tag, slot) {
+    case Left(x) =>
+        return 0
+    case Right(y) =>
+        return y
+    }
+}
+
+fn add5(x: U64) -> U64 {
+    return x + 5
+}
+
+fn dispatch() -> U64 {
+    fp := mk_fn_ptr[UnaryU64](add5)
+    first := call_indirect(fp, 32)
+    (p, n) := static_ptr[Vtable]
+    match br_uncons_len(n) {
+    case Empty(eq) =>
+        return 0
+    case Cons(one, rest) =>
+        static_cap()  # -> rom
+        len := one_len(one)
+        (head, tail) := ptr_split[8](p, len, rest)
+        slot := load(head, one)  # rom
+        drop_imm()  # rom
+        f := open_pack[FnBox](slot)
+        return call_indirect(f, first)
+    }
+}
+
+fn quotient(x: U64, y: U64) -> (U64, U64) {
+    match br_nz(y) {
+    case Nonzero(d: NzU64) =>
+        return (div_nz(x, d), rem_nz(x, d))
+    case Zero =>
+        return (0, x)
+    }
+}
+
+pub fn main() -> U64 {
+    if point() != 42 {
+        return 1
+    }
+    if color() != 1 {
+        return 2
+    }
+    if box() != 34 {
+        return 3
+    }
+    if either() != 42 {
+        return 4
+    }
+    if dispatch() != 42 {
+        return 5
+    }
+    (q: U64, r: U64) := quotient(85, 2)
+    if q != 42 {
+        return 6
+    }
+    if r != 1 {
+        return 7
+    }
+    return 0
+}

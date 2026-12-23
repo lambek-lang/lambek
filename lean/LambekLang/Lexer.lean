@@ -58,8 +58,11 @@ private def scanLine (s : String) : Result Line := do
         i := i + (if cs[i]! == '\\' then 2 else 1)
       if i >= cs.size then throw "unterminated string"
       i := i + 1
+    else if pair == ".." then i := i + 1
     else if wordChar specCol c then
-      while i < cs.size && wordChar specCol cs[i]! do i := i + 1
+      while i < cs.size && wordChar specCol cs[i]! do
+        if cs[i]! == '.' && cs[i+1]? == some '.' then break
+        i := i + 1
     else if pair == "<-" && cs[i+1]? == some '>' then i := i + 2
     else if [":=", "<-", "->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "&&", "||"].contains pair then
       i := i + 1
@@ -123,7 +126,8 @@ def rows (ls : List Line) : Result (List Line) := do
       out := out.modify (out.size - 1) fun x => { x with rail := l.rail }
       continue
     let mut part := #[]
-    for t in l.code do
+    for (t, i) in l.code.zipIdx do
+      if t == "," && i > 0 && l.code[i-1]? == some "}" then continue
       if t == "}" then
         if !part.isEmpty then
           out := out.push { code := part.toList }

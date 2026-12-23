@@ -213,6 +213,7 @@ def checkModule (m : Ast.Module) (enums : List EnumSig := []) (wordBits : Nat :=
         unless t.sortOf == .type do throw "enum fields must be Types"
     out := { out with enums := out.enums ++ [d], order := out.order ++ [.enum d.name] }
   for d in m.specs do out ← ProofElab.declaration out d
+  if Check.lirOnly m then return out
   for fn in m.funcs do
     let checked ← Check.checkFunc { globals := out } m.funcs fn
     out := { out with funcs := out.funcs ++ [checked] }

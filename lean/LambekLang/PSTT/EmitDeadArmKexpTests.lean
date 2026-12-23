@@ -44,8 +44,8 @@ private def matchesIR (entry ir : String) : Bool := Id.run do
 -- The runtime parser has no left-shift production. Exercise the AST API
 -- independently, then exercise the arithmetic failure with multiplication.
 private def leftShift : Ast.Stmt → Ast.Stmt
-  | .node (.ret (some (.call "U32" [.bin ">>" x k]))) r b =>
-    .node (.ret (some (.call "U32" [.bin "<<" x k]))) r b
+  | .node (.ret [.call "U32" [.bin ">>" x k]]) r b =>
+    .node (.ret [.call "U32" [.bin "<<" x k]]) r b
   | .node cmd r b => .node cmd r (b.map leftShift)
 
 private def shifted (m : Ast.Module) : Ast.Module :=

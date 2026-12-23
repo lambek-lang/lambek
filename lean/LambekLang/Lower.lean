@@ -1,5 +1,5 @@
 import LambekLang.Format
-import LambekSpec.Verify
+import LambekLang.DataLower
 import LambekText.DebugNames
 
 namespace LambekLang
@@ -296,6 +296,7 @@ private partial def eval (e : Ast.Expr) (name := "") : M Value := do
   | .lit n => return ⟨.u64, ← pureOp (.const .u64 n.toUInt64) [] name⟩
   | .boolLit b => return ⟨.bool, ← pureOp (.const .u64 (if b then 1 else 0)) [] name⟩
   | .str _ => throw "string literal is only supported in write_stdout"
+  | .op f .. => throw s!"unexpected data operation {f}"
   | .get p i => access p i name none
   | .unary "!" a =>
     let x ← eval a
@@ -410,7 +411,7 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
     return ← statements tail
   checkRail c r
   match c with
-  | .bind b e => checkBinding b (← eval e b.1); statements tail
+  | .bind [b] e => checkBinding b (← eval e b.1); statements tail
   | .eval (.call f args) =>
     if (← invoke f (← args.mapM (eval ·))).isSome then throw "expected Unit"
     statements tail
@@ -452,7 +453,7 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
     unless tail.isEmpty do throw "statement after terminator"
     match c with
     | .ret e =>
-      let vals ← e.toList.mapM fun a => do return (← eval a).reg
+      let vals ← e.mapM fun a => do return (← eval a).reg
       let s := (← get).scope
       if s.base.isSome then throw "allocation must be freed"
       return wrap (← takeFrames) { ir := .ret vals s.caps {} }
@@ -501,8 +502,8 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
 private partial def allocate (size : Ast.Expr) (arms : List Ast.Stmt) : M Tree := do
   let s := (← get).scope
   unless s.owner.isEmpty && (← get).region.isEmpty do throw "allocation requires an empty linear context"
-  let (noneArms,someArms) := arms.partition (fun a => a matches .node (.arm none) ..)
-  let [.node (.arm none) nr no, .node (.arm (some p)) sr yes] :=
+  let (noneArms,someArms) := arms.partition (fun a => a matches .node (.arm "None" [] []) ..)
+  let [.node (.arm "None" [] []) nr no, .node (.arm "Some" [] [(p,none)]) sr yes] :=
     noneArms ++ someArms
     | throw "expected exactly None and Some(p)"
   let [b,",",m] := sr.cap | throw "Some requires # base, mem"
@@ -599,14 +600,18 @@ private def function (id : Nat) (f : Ast.FnDecl) : M (Func × LowerFunc) := do
 
 def lowerWithSpecMap (m : Ast.Module) (entryName : String) (opt := false) :
     Result (Prog × DebugNames × LowerSpecMap) := do
-  for f in m.funcs do
-    if f.results.length > 1 then throw s!"{f.name}: M0 does not lower multiple results"
   unless Verify.distinctNames (m.funcs.map (·.name)) do throw "duplicate function"
   let some (entry,id) := m.funcs.zipIdx.find? (·.1.name == entryName) | throw s!"unknown entry {entryName}"
   unless entry.params.isEmpty do throw "entry must be closed"
   let mut names : DebugNames := {}
   let mut funcs := #[]
   let mut info := #[]
+  if m.isData then
+    let p ← Data.program m id
+    for (f,i) in m.funcs.zipIdx do
+      names := names.addFunc i { name := m.pkg ++ "." ++ f.name }
+      info := info.push (LowerFunc.mk i f.name (f.params.map Prod.fst).zipIdx [] [] [])
+    return (p,names,⟨info.toList⟩)
   let mut statics : Array StaticDecl := #[]
   let mut externs : Array ExternDecl := #[]
   for (f,i) in m.funcs.zipIdx do

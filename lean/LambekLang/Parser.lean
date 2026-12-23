@@ -297,7 +297,7 @@ def rail (c : Cmd) (r : RailTokens) : Result Rail := do
 
 end Ghost
 
-private partial def ty : Tokens → Result Ty
+partial def ty : Tokens → Result Ty
   | ["U8"] => pure .u8 | ["U16"] => pure .u16 | ["U32"] => pure .u32 | ["U64"] => pure .u64
   | ["Bool"] => pure .bool | ["Unit"] => pure .unit
   | [x] => do return .named (← ident x)
@@ -307,7 +307,7 @@ private partial def ty : Tokens → Result Ty
     if s == "Index" then
       let [p] := inner | throw s!"invalid Index type {inner}"
       return .idx (← ident p)
-    unless s.startsWith "Slice@" do throw s!"expected Slice@region, got {s}"
+    unless s.startsWith "Slice@" do return .applied s inner
     return .slice (← ident (s.drop 6).toString) (← ty inner)
   | ts => throw s!"invalid type {ts}"
 
@@ -323,11 +323,35 @@ private def params (ts : Tokens) : Result (List (String × Ty)) := do
     let (x, some t) ← binding group | throw s!"missing parameter type in {group}"
     return (x, t)
 
-private def regionParams (ts : Tokens) : Result (List String) := do
-  if ts.isEmpty then return []
-  (comma ts).mapM fun
-    | [r, ":", "Region"] => ident r
-    | group => throw s!"expected name: Region, got {group}"
+/-- The lexer has already checked delimiter kinds and nesting. -/
+private def group (left : String) (ts : Tokens) : Result (Tokens × Tokens) := do
+  unless ts.head? == some left do throw s!"expected {left}, got {ts}"
+  let mut depth := 0
+  for (t,i) in ts.zipIdx do
+    if t == "(" || t == "[" then depth := depth + 1
+    if t == ")" || t == "]" then
+      depth := depth - 1
+      if depth == 0 then return ((ts.take i).drop 1, ts.drop (i+1))
+  throw "unclosed group"
+
+private def clause (key left : String) (ts : Tokens) : Result (Tokens × Tokens) :=
+  if ts.head? == some key then group left (ts.drop 1) else pure ([], ts)
+
+private def optionalGroup (left : String) (ts : Tokens) : Result (Tokens × Tokens) :=
+  if ts.head? == some left then group left ts else pure ([], ts)
+
+private def tupleItems (ts : Tokens) : Result (List Tokens) := do
+  if ts.head? == some "(" then
+    let (inner, rest) ← group "(" ts
+    if rest.isEmpty then return comma inner
+  return comma ts
+
+private def quantifiers (ts : Tokens) : Result (Quant × Tokens) := do
+  let (qs, tail) ← optionalGroup "[" ts
+  let q ← (comma qs).mapM fun
+    | [x,":",sort] => do return (← ident x, ← ident sort)
+    | g => throw s!"expected name: sort, got {g}"
+  return (q, tail)
 
 private def unescapeChars : List Char → Result (List Char)
   | [] => pure []
@@ -351,6 +375,15 @@ partial def expr (ts : Tokens) : Result Expr := do
   for ops in [["==", "!=", "<", "<=", ">", ">="], ["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]] do
     if let r :: [op] :: left@(_ :: _) := (splitAtTop ts ops).reverse then
       return .bin op (← expr left.reverse.flatten) (← expr r)
+  if let f :: rest := ts then
+    if (dataOps.contains f && rest.head? == some "(") ||
+        (rest.head? == some "[" && f != "slice_get" &&
+          (f == "static_ptr" || rest.contains "(")) then
+      let (is, rest) ← optionalGroup "[" rest
+      let (args, rest) ← if f == "static_ptr" then optionalGroup "(" rest else group "(" rest
+      let (zs, rest) ← clause "zero" "(" rest
+      let (ws, []) ← clause "wits" "[" rest | throw s!"unexpected {f} suffix"
+      return .op (← ident f) (comma is) (← (comma args).mapM expr) (← (comma zs).mapM expr) (comma ws)
   match ts with
   | [x] =>
     if x == "true" then return .boolLit true
@@ -394,13 +427,20 @@ private def command (ts : Tokens) : Result Cmd := do
     | "if" :: rest => return .test (← expr rest)
     | _ => throw s!"invalid block {ts}"
   match ts with
-  | ["case", "None", "=>"] => return .arm none
-  | ["case", "Some", "(", p, ")", "=>"] => return .arm (some (← ident p))
-  | ["return"] => return .ret none
-  | "return" :: rest => return .ret (some (← expr rest))
+  | "case" :: label :: rest =>
+    let (noms, rest) ← optionalGroup "[" rest
+    let (bs, ["=>"]) ← optionalGroup "(" rest | throw "expected case pattern =>"
+    let ns ← (comma noms).mapM fun
+      | [x] => ident x
+      | _ => throw "expected nominal binder"
+    return .arm label ns (← (comma bs).mapM binding)
+  | "return" :: rest => return .ret (← (← tupleItems rest).mapM expr)
   | p :: "[" :: i :: "]" :: "=" :: rest => return .store (← ident p) (← ident i) (← expr rest)
   | _ =>
-    if let [lhs, rhs] := ts.splitOn ":=" then return .bind (← binding lhs) (← expr rhs)
+    if let [lhs, [":="], rhs] := splitAtTop ts [":="] then
+      let bs ← (← tupleItems lhs).mapM binding
+      if bs.isEmpty then throw "expected binding"
+      return .bind bs (← expr rhs)
     let e ← expr ts
     if let .call "continue" args := e then return .next args
     return .eval e
@@ -447,11 +487,110 @@ private def takeGhostDecl (ls : List Line) : Result (Tokens × List Line) := do
       return (acc.toList, rest)
   throw "unclosed ## declaration (expected { ... })"
 
+private def natTok (x : String) : Result Nat := do
+  let some n := x.toNat? | throw s!"expected natural number, got {x}"
+  return n
+
+private def fieldList (ls : List Line) : Result (List (String × Nat × Ty) × List Line) := do
+  let mut fs := #[]
+  let mut rest := ls
+  repeat
+    let l :: tail := rest | throw "missing layout }"
+    rest := tail
+    unless l.rail == {} do throw "unexpected field rail"
+    if l.code == ["}"] then return (fs.toList, tail)
+    let ts := if l.code.getLast? == some "," then l.code.dropLast else l.code
+    for g in comma ts do
+      let x :: off :: ":" :: t := g | throw s!"expected name @offset : type, got {g}"
+      unless off.startsWith "@" do throw "expected @offset"
+      fs := fs.push (← ident x, ← natTok (off.drop 1).toString, ← ty t)
+  throw "unfinished fields"
+
+private def layoutDecl (name : String) (ts : Tokens) (ls : List Line) :
+    Result (Layout × List Line) := do
+  let (q, rest) ← quantifiers ts
+  let "align" :: a :: "size" :: n :: ds := rest | throw "expected align A size N"
+  let disc ← match ds with
+    | ["{"] | ["by","unit","{"] => pure ["unit"]
+    | "by" :: d => do
+      unless d.getLast? == some "{" do throw "missing layout {"
+      pure d.dropLast
+    | _ => throw "invalid layout discriminant"
+  let mut arms := #[]
+  let mut rest := ls
+  if disc == ["unit"] then
+    let (fs, tail) ← fieldList rest
+    arms := arms.push (LayoutArm.mk "" 0 fs)
+    rest := tail
+  else
+    repeat
+      let l :: tail := rest | throw "missing layout }"
+      unless l.rail == {} do throw "unexpected layout arm rail"
+      rest := tail
+      if l.code == ["}"] then break
+      let [x,"=",i,"{"] := l.code | throw "expected variant = tag {"
+      let (fs, tail) ← fieldList rest
+      arms := arms.push ⟨← ident x, ← natTok i, fs⟩
+      rest := tail
+  return (⟨← ident name, q, ← natTok a, ← natTok n, disc, arms.toList⟩, rest)
+
+private def packDecl (copy : Bool) (ts : Tokens) (ls : List Line) :
+    Result (Pack × List Line) := do
+  let name :: ts := ts | throw "expected pack name"
+  let (q, "by" :: ts) ← quantifiers ts | throw "expected pack discriminant"
+  let (disc, "slots" :: n :: flags) := ts.span (· != "slots") | throw "expected slots N"
+  unless flags.getLast? == some "{" && flags.dropLast.all (["nosend","nosync"].contains ·) &&
+      flags.eraseDups == flags do throw "expected optional nosend/nosync and {"
+  let mut arms := #[]
+  let mut rest := ls
+  repeat
+    let l :: tail := rest | throw "missing pack }"
+    rest := tail
+    unless l.rail.spec.isEmpty do throw "unexpected pack arm specification"
+    if l.code == ["}"] then break
+    let x :: ts := l.code | throw "expected pack arm"
+    let (ex, ts) ← quantifiers ts
+    let (vs, ts) ← group "(" ts
+    let (zs, ts) ← clause "zero" "(" ts
+    unless ts.isEmpty || ts == [","] do throw s!"unexpected pack arm suffix {ts}"
+    arms := arms.push (Ast.PackArm.mk (← ident x) ex (← params vs) (← params zs) l.rail.cap)
+  return (⟨← ident name, copy, q, disc, ← natTok n, !flags.contains "nosend",
+            !flags.contains "nosync", arms.toList⟩, rest)
+
+private def signatureDecl (ts caps : Tokens) : Result (Signature × Tokens) := do
+  let name :: rest := ts | throw "expected signature name"
+  let (q, rest) ← quantifiers rest
+  let (ps, "->" :: rest) ← group "(" rest | throw "expected ->"
+  let (rs, tail) ← group "(" rest
+  let args ← (comma ps).zipIdx.mapM fun (g,i) => do
+    if let x :: ":" :: t := g then return (← ident x, ← ty t)
+    return (s!"arg{i}", ← ty g)
+  return (⟨← ident name, q, args, ← (comma rs).mapM ty, caps⟩, tail)
+
+private def staticDecl (ts : Tokens) : Result Static := do
+  let name :: "align" :: a :: ":" :: rest := ts | throw "expected static name align A : type"
+  let (t, "=" :: "bytes" :: hex :: rest) := rest.span (· != "=") | throw "expected = bytes"
+  let (rs, []) ← clause "relocs" "(" rest | throw "unexpected static suffix"
+  return ⟨← ident name, ← natTok a, ← ty t, ← unescapeString hex, comma rs⟩
+
+private def foreignDecl (ts caps : Tokens) : Result Foreign := do
+  let (cc, ts) ← match ts with
+    | "fn" :: ts | "\"sysv\"" :: "fn" :: ts => pure ("sysv",ts)
+    | "\"bare\"" :: "fn" :: ts => pure ("bare",ts)
+    | _ => throw "expected extern fn with optional sysv or bare convention"
+  let (sig, rest) ← signatureDecl ts caps
+  let n ← match rest with
+    | [] => pure 0
+    | ["stack",n] => natTok n
+    | _ => throw "expected stack N"
+  return ⟨cc,sig,n⟩
+
 def parse (src : String) (explicit := false) : Result Ast.Module := do
   let l :: ls ← rows (← lex src) | throw "missing package"
   let ["package", pkg] := l.code | throw "expected package"
   discard <| (pkg.splitOn ".").mapM ident
   if l.rail != {} then throw "unexpected package rail"
+  let mut m : Ast.Module := { pkg, specs := [], funcs := [] }
   let mut fs := #[]
   let mut specs := #[]
   let mut rest := ls
@@ -463,13 +602,32 @@ def parse (src : String) (explicit := false) : Result Ast.Module := do
       rest := next
       continue
     rest := tail
+    let kind := l.code.headD ""
+    if ["layout","copy","pack","sig","static","extern"].contains kind then
+      unless l.rail.spec.isEmpty && (["sig","extern"].contains kind || l.rail.cap.isEmpty) do
+        throw s!"unexpected {kind} rail"
+      match l.code with
+      | "layout" :: n :: ts =>
+        let (d, next) ← layoutDecl n ts tail
+        rest := next
+        m := { m with layouts := m.layouts ++ [d] }
+      | "pack" :: ts | "copy" :: "pack" :: ts =>
+        let (d, next) ← packDecl (kind == "copy") ts tail
+        rest := next
+        m := { m with packs := m.packs ++ [d] }
+      | "sig" :: ts =>
+        let (d, []) ← signatureDecl ts l.rail.cap | throw "unexpected signature suffix"
+        m := { m with sigs := m.sigs ++ [d] }
+      | "static" :: ts => m := { m with statics := m.statics ++ [← staticDecl ts] }
+      | "extern" :: ts => m := { m with externs := m.externs ++ [← foreignDecl ts l.rail.cap] }
+      | _ => throw s!"invalid {kind} declaration"
+      continue
     let pub := l.code.head? == some "pub"
     let "fn" :: name :: ts := l.code.drop (if pub then 1 else 0) | throw s!"expected fn {l.code}"
-    let (regions, ts) ← match ts with
-      | "[" :: rs => do
-        let (regToks, "]" :: after) := rs.span (· != "]") | throw "expected ]"
-        pure (← regionParams regToks, after)
-      | _ => pure ([], ts)
+    let (qs, ts) ← quantifiers ts
+    let (rs, quant) := qs.partition (·.2 == "Region")
+    if !rs.isEmpty && !quant.isEmpty then throw "cannot mix Region and LIR binders"
+    let regions := rs.map Prod.fst
     let "(" :: ts := ts | throw "expected ("
     let (args, ")" :: res) := ts.span (· != ")") | throw "expected )"
     let results ← match res with
@@ -478,16 +636,16 @@ def parse (src : String) (explicit := false) : Result Ast.Module := do
         unless ts.getLast? == some "{" do throw "expected { after result type"
         let retToks := ts.dropLast
         if retToks.isEmpty then throw "expected result type after ->"
-        (comma retToks).mapM ty
+        (← tupleItems retToks).mapM ty
       | _ => throw "expected -> or { after )"
     let rail ← Ghost.fnRail l.rail
     let (body, next) ← block tail
-    let fn : FnDecl := ⟨pub, ← ident name, regions, ← params args, results, rail, body⟩
+    let fn : FnDecl := ⟨pub, ← ident name, regions, quant, ← params args, results, rail, body⟩
     if explicit && fn.regions.isEmpty && !fn.effectiveRegions.isEmpty then
       throw "elided region binder in .lbkc"
     fs := fs.push fn
     rest := next
-  return ⟨pkg, specs.toList, fs.toList⟩
+  return { m with specs := specs.toList, funcs := fs.toList }
 
 private def runtimeTokens (s : String) : Result Tokens := do
   return (← lex s).flatMap (·.code)
