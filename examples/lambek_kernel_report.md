@@ -65,16 +65,19 @@ Additional 1T / 4T direct-`.olean` thread-scaling measurements (`EmitLLVM -O3`, 
 
 ### Cloud Apple M5 Pro `arm64-darwin` (6 Cores, Unloaded, Direct `.olean` `RoMap`)
 
+With `8 MiB` worker stacks configured in `runtime/llvm_rt_darwin_arm64.c` (matching Linux `clone`), all `1T`/`4T`/`8T` runs across `Init.Prelude`, `Init`, and `Std` pass cleanly on both LLVM and Ring-0 Native Mach-O:
+
 | Module | Decls | Threads | `EmitLLVM -O3` Wall / RSS | Ring-0 Native Mach-O Wall / RSS | C++ `leanchecker --fresh` Wall / RSS |
 |---|---:|---:|---:|---:|---:|
 | `Init.Prelude` | `1,998` | 1T | `0.172 s` / `10.6 MiB` | `0.467 s` / `11.4 MiB` | `0.239 s` / `60.2 MiB` |
-| `Init.Prelude` | `1,998` | 2T | `0.131 s` / `15.9 MiB` | `0.317 s` / `16.5 MiB` | — |
 | `Init.Prelude` | `1,998` | 4T | `0.113 s` / `26.1 MiB` | `0.244 s` / `26.5 MiB` | — |
 | `Init.Prelude` | `1,998` | 8T | `0.106 s` / `46.1 MiB` | `0.226 s` / `46.3 MiB` | — |
-| `Init` | `64,041` | 1T | `49.33 s` / `418.3 MiB` | `159.39 s` / `418.5 MiB` | `24.69 s` / `529.0 MiB` |
-| `Std` | `62,369` | 1T | `48.02 s` / `635.5 MiB` | `154.11 s` / `635.1 MiB` | `40.79 s` / `853.3 MiB` |
-
-> **Known macOS runtime issue:** `runtime/llvm_rt_darwin_arm64.c` calls `pthread_create` with default attributes (`NULL`), which gives worker threads macOS's `512 KiB` default stack (versus Linux `clone`'s `8 MiB` worker stack). `Init.Prelude` runs cleanly across `1–8T`, and `Init`/`Std` run cleanly at `1T` (using the `8 MiB` main thread stack), while multi-threaded `Init`/`Std` overflows the `512 KiB` macOS worker stack until `pthread_attr_setstacksize(..., 8 MiB)` is added to `rt_spawn`.
+| `Init` | `64,041` | 1T | `49.33 s` / `418.3 MiB` | `153.95 s` / `418.5 MiB` | `24.69 s` / `529.0 MiB` |
+| `Init` | `64,041` | 4T | `15.07 s` / `497.2 MiB` | `42.64 s` / `574.5 MiB` | — |
+| **`Init`** | **`64,041`** | **8T** | **`11.16 s` / `638.0 MiB`** (`2.21×` C++) | **`31.52 s` / `566.0 MiB`** (`4.88×` vs 1T) | — |
+| `Std` | `62,369` | 1T | `48.02 s` / `635.5 MiB` | `149.83 s` / `635.1 MiB` | `40.79 s` / `853.3 MiB` |
+| `Std` | `62,369` | 4T | `15.13 s` / `681.4 MiB` | **`42.75 s` / `680.6 MiB`** | — |
+| **`Std`** | **`62,369`** | **8T** | **`11.34 s` / `754.5 MiB`** (`3.60×` C++) | `52.88 s` / `672.8 MiB` | — |
 
 ---
 

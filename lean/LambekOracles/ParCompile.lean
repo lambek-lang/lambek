@@ -14,20 +14,31 @@ def parseJobs (value : String) : Except String Nat := do
   let some (n+1) := value.toNat? | throw "expected a positive integer for --jobs"
   return n+1
 
-/-- Launch all contiguous chunks before waiting for any of them. Splitting
-the remainder among the first workers keeps chunk sizes within one. -/
-private def wave (jobs : Nat) (xs : List α) (work : α → Except String β) :
+/-- Assign the longest jobs first. Scatter before sequencing the results so
+even the first error is independent of task assignment and completion order. -/
+private def waveWeighted (jobs : Nat) (weight : α → Nat) (xs : List α) (work : α → Except String β) :
     Except String (List β) := do
-  if jobs <= 1 || xs.length <= 1 then return ← xs.mapM work
   let n := xs.length
+  if jobs <= 1 || n <= 1 then return ← xs.mapM work
+  let items := xs.zipIdx.map fun (x,i) => (weight x,i,x)
+  if items.foldl (fun w item => w + item.1) (0 : Nat) < 512 then return ← xs.mapM work
   let k := min jobs n
-  let mut rest := xs
-  let mut tasks := #[]
-  for i in [:k] do
-    let (chunk, tail) := rest.splitAt (n / k + if i < n % k then 1 else 0)
-    rest := tail
-    tasks := tasks.push (Task.spawn (prio := .dedicated) fun _ => chunk.mapM work)
-  return (← tasks.toList.mapM Task.get).flatten
+  let mut loads := Array.replicate k 0
+  let mut bins := Array.replicate k ([] : List (Nat × α))
+  for (w,i,x) in items.mergeSort (fun a b => a.1 >= b.1) do
+    let mut best := 0
+    for j in [1:k] do
+      if loads[j]! < loads[best]! then best := j
+    loads := loads.modify best (· + max 1 w)
+    bins := bins.modify best ((i,x) :: ·)
+  -- In a native executable LEAN_NUM_THREADS=1 serializes .default tasks.
+  -- Use one dedicated worker per bin so -j remains independent of Lake.
+  let tasks := bins.map fun bin =>
+    Task.spawn (prio := .dedicated) fun _ => bin.map fun (i,x) => (i, work x)
+  let mut out := Array.replicate n (.error "missing wave result" : Except String β)
+  for task in tasks do
+    for (i,r) in task.get do out := out.set! i r
+  out.toList.mapM id
 
 -- The declaration prefix of verifyProg, after the single index construction.
 private def checkDecls (p : Verify.Env) : Except String Unit := do
@@ -40,15 +51,157 @@ private def checkDecls (p : Verify.Env) : Except String Unit := do
       !p.externs.all (fun e => Verify.validSig p e.sig) then throw "invalid extern declaration"
   if !p.iface.all (Verify.links p) then throw "invalid interface"
 
-private def prepare (jobs : Nat) (p : Prog) (runOpt : Bool) (certLive : CertLivePlan) :
-    Except String (Verify.Env × CertLivePlan) := do
-  let some env := Verify.index p | throw "duplicate ID or invalid pack dependency"
+private def verifyIn (jobs : Nat) (env : Verify.Env) : Except String Unit := do
   checkDecls env
-  let checked ← wave jobs p.funcs fun f => do
+  let checked ← waveWeighted jobs Func.numVals env.funcs fun f => do
     let some edge := Verify.checkFunc env f | throw "invalid function"
     return edge
-  if !p.hasRec && !Verify.acyclic checked then throw "recursive call graph"
+  if !env.hasRec && !Verify.acyclic checked then throw "recursive call graph"
+
+private def parVerify (jobs : Nat) (p : Prog) : Except String Verify.Env := do
+  let some env := Verify.index p | throw "duplicate ID or invalid pack dependency"
+  verifyIn jobs env
+  return env
+
+private def parCollectTypes (jobs : Nat) (env : Verify.Env) : Except String ProgTypes := do
+  let entries ← waveWeighted jobs Func.numVals env.funcs fun f => do
+    let some ft := FuncTypes.build env f | throw "invalid function types"
+    return (f.id,ft)
+  return entries.foldl (fun t (id,ft) => t.put id ft) Verify.Table.nil
+
+open Passes hiding CertLivePlan
+
+-- The program is env.toProg. Keep its index and collectProgTypes result
+-- together, and commit all three only after a successful attempt.
+private structure Checked where
+  env : Verify.Env
+  ts : ProgTypes
+
+private inductive Phase where
+  | structural (phase : StructOpt.Phase)
+  | memory
+  | algebra
+
+-- Replay walks both expressions and compares register contexts at cuts.
+-- Value counts alone put several large control-flow graphs in one bin.
+private def replayWeight (f d : Func) : Nat :=
+  (1 + f.numVals + d.numVals) * (StructOpt.cost f.body + StructOpt.cost d.body)
+
+-- Mirror attempt and the hypotheses of draft_refines. The ordered join
+-- selects the same first failing source function as StructOpt.inspect.
+private def attempt (jobs : Nat) (phase : Phase) (s : Checked) (edits : StructOpt.Edits)
+    (retry : Option Func := none) : Except (List Func) Checked := do
+  let p := s.env.toProg
+  let q := StructOpt.batch p edits
+  if q.funcs = p.funcs then return s
+  let some envQ := Verify.index q | throw []
+  let .ok us := parCollectTypes jobs envQ | throw []
+  let g : StructOpt.World := ⟨p,q,s.ts,us,rfl,rfl,rfl,rfl,rfl,rfl⟩
+  -- Dispatch on the whole wave here and in isolated preflight. Lean can
+  -- push a function-valued match (including cleanIndex) into each worker.
+  let replay (test : Func → Func → Bool) : Except String (List (Option Func)) := do
+    -- Only success matters on retry. Recheck a second rejection in the new
+    -- world first. If it passes, the whole batch must still pass as usual.
+    if let some f := retry then
+      unless test f (StructOpt.edit edits f) do return [some f]
+    waveWeighted jobs (fun (f,d) => replayWeight f d) (p.funcs.zip q.funcs)
+      fun (f,d) => pure (if test f d then none else some f)
+  let checked := match phase with
+    | .structural _ => replay fun f d =>
+      (StructOpt.check g (StructOpt.checkFuel f d) false [] (StructOpt.Start f) (StructOpt.Start d)).ok
+    | .memory => replay fun f d =>
+      (MemOptConc.Replay.checkMode g (StructOpt.samePC f.body d.body)
+        (MemOptConc.Replay.checkFuel f d) false [] (MemOptConc.Replay.Start f) (MemOptConc.Replay.Start d)).ok
+    | .algebra =>
+      let ci := AlgOpt.Replay.cleanIndex p
+      replay fun f d => (AlgOpt.Replay.checkPair g ci (StructOpt.samePC f.body d.body) f d
+        (AlgOpt.Replay.checkFuel f d)).ok
+  let .ok results := checked | throw []
+  let failed := results.filterMap id
+  unless failed.isEmpty do throw failed
+  let .ok () := verifyIn jobs envQ | throw []
+  return ⟨envQ,us⟩
+
+private def validateEdits (jobs : Nat) (phase : Phase) (s : Checked) (edits : StructOpt.Edits) :
+    Except String Checked := do
+  -- StructOpt.run goes straight to isolated preflight. Only memory and
+  -- algebra retry with the first rejected proposal restored.
+  let result := match phase, attempt jobs phase s edits with
+    | .structural _, r => r
+    | _, .error (f::rest) => attempt jobs phase s (edits.put f.id f) rest.head?
+    | _, r => r
+  if let .ok dst := result then return dst
+  let p := s.env.toProg
+  let isolated (edit : Func → Func) :=
+    waveWeighted jobs (fun f => replayWeight f ((edits.get f.id).getD f))
+      p.funcs fun f => pure (edit f)
+  let funcs ← match phase with
+    | .structural k => isolated (StructOpt.editIn p k (some s.env) (some s.ts))
+    | .memory => isolated (MemOptConc.Replay.editIn p edits (some s.env) (some s.ts))
+    | .algebra =>
+      let ci := AlgOpt.Replay.cleanIndex p
+      isolated (AlgOpt.Replay.editIn p ci edits (some s.env) (some s.ts))
+  let patch := StructOpt.funcIndex {p with funcs}
+  return (attempt jobs phase s patch).toOption.getD s
+
+private def structural (jobs : Nat) (s : Checked) (k : StructOpt.Phase) : Except String Checked := do
+  let proposals ← waveWeighted jobs Func.numVals s.env.funcs fun f =>
+    pure ((StructOpt.propose k s.env f).map (f.id, ·))
+  let edits := proposals.foldl (fun (t : StructOpt.Edits) entry => match entry with
+    | some (id,d) => t.put id d
+    | none => t) Verify.Table.nil
+  validateEdits jobs (.structural k) s edits
+
+-- Replay.runWith constructs both drafts from the same source. Only
+-- cleanup starts from the validated intermediate program.
+private def memory (jobs : Nat) (s : Checked) : Except String Checked := do
+  let p := s.env.toProg
+  let plain := !p.usesAtomics
+  let draft := fun probes => do
+    let funcs ← waveWeighted jobs Func.numVals p.funcs fun f =>
+      pure ((MemOptConc.preflight p s.env s.ts plain f probes).getD f)
+    pure {p with funcs}
+  let proposed ← draft true
+  if proposed.funcs = p.funcs then return s
+  let mid ← validateEdits jobs .memory s (StructOpt.funcIndex proposed)
+  if mid.env.funcs = p.funcs then return mid
+  let goal ← draft false
+  if mid.env.funcs = goal.funcs then return mid
+  let edits := StructOpt.funcIndex goal
+  let result ← validateEdits jobs .memory mid edits
+  if MemOptConc.Replay.finished p goal result.env.toProg then return result
+  validateEdits jobs .memory s edits
+
+private def algebra (jobs : Nat) (s : Checked) : Except String Checked := do
+  let p := s.env.toProg
+  let plain := !p.usesThreads && !p.usesAtomics
+  let funcs ← waveWeighted jobs Func.numVals p.funcs fun f => pure <|
+    match s.ts.get f.id with
+    | some ft => AlgOpt.propose p.wordWidth ft plain f
+    | none => f
+  validateEdits jobs .algebra s (StructOpt.funcIndex {p with funcs})
+
+private def fullOptPar (jobs : Nat) (env : Verify.Env) : Except String Verify.Env := do
+  let mut s : Checked := ⟨env,← parCollectTypes jobs env⟩
+  for k in [StructOpt.Phase.frame, .frame, .inlineLeaf, .rotate, .unfold] do
+    s ← structural jobs s k
+  -- Fuse the two maps of localOptProg. Its verification follows from
+  -- WfProgRefines.of_localOptProg, as in fullOptProg_refines.
+  let p := s.env.toProg
+  let funcs ← waveWeighted jobs Func.numVals p.funcs fun f =>
+    pure (renumberFunc (localPass p.wordWidth f))
+  let some env := Verify.index {p with funcs} | throw "invalid local optimization index"
+  let m ← memory jobs ⟨env,← parCollectTypes jobs env⟩
+  return (← algebra jobs m).env
+
+private def prepare (jobs : Nat) (p : Prog) (runOpt : Bool) (certLive : CertLivePlan) :
+    Except String (Verify.Env × CertLivePlan) := do
+  -- Keep CertTransport.pipeline and its atomic (program, plan) fallback
+  -- intact. Avoid marking the source MT before any sequential optimizer.
+  let parallelOpt := jobs > 1 && certLive.isEmpty
+  let env ← parVerify (if runOpt && !parallelOpt then 1 else jobs) p
   if !runOpt then return (env, certLive)
+  if parallelOpt then return (← fullOptPar jobs env, [])
   -- fullOptWithPlan_refines.verify applies now that the source has passed verification.
   let (q, certQ) := Passes.fullOptWithPlan p certLive
   let some envQ := Verify.index q | throw "invalid declaration index"
@@ -88,7 +241,7 @@ private def machine (jobs : Nat) (arch : ArchId) (p : Prog) (dead : DeadSites) (
   let (env, certLive) ← prepare jobs p runOpt certLive
   unless dead.all (fun t => (env.functions.get t.1).isSome) do throw "unknown dead-arm function"
   unless certLive.all (fun t => (env.functions.get t.1).isSome) do throw "unknown certified function"
-  let funcs ← wave jobs env.funcs (allocate arch env dead certLive certified)
+  let funcs ← waveWeighted jobs Func.numVals env.funcs (allocate arch env dead certLive certified)
   -- V2 and V3 share unchanged metadata and one output per input by construction.
   let m : MSSAProg := ⟨arch,funcs,env.statics,env.externs,env.main,dead⟩
   unless Verify.unique (m.funcs.map MSSAFunc.id) do throw "V4 rejected register allocation"
@@ -109,7 +262,7 @@ private def validate (p : MSSAProg) (src : Option MSSAFunc) (nf : NativeFunc) :
 private def lower (jobs : Nat) (p : MSSAProg) (encode : NativeFunc → Except String α) :
     Except String (FuncId × List α) := do
   let (rs,thunks) := NativeLower.plan p
-  let fs ← wave jobs (p.funcs.zip rs) fun (f,r) => do
+  let fs ← waveWeighted jobs (fun fr => fr.1.classes.size) (p.funcs.zip rs) fun (f,r) => do
     unless V4.valid p f do throw "V4 rejected register allocation"
     unless SW.valid p.arch f do throw "unbalanced shrink wrapping"
     let nf ← NativeLower.function p thunks f r

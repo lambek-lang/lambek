@@ -38,14 +38,14 @@ private def benchmarkDecodeLoop (mode : UInt8) (src : RoBytes) (n last : UInt64)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-private def benchmarkEncodeLoop (mode : UInt8) (src : RoBytes) (n last : UInt64)
+private def benchmarkEncodeLoop (mode : UInt8) (src : RoBytes) (level n last : UInt64)
     (sc : DeflateScratch) (out : LinBuf) : Option UInt64 :=
   if n = 0 then sc.freeThen (out.freeThen (some last)) else
-  match encodeInto mode src 0 sc out with
+  match encodeInto mode src level sc out with
   | none => none
   | some (sc, out) =>
     let len := out.len
-    benchmarkEncodeLoop mode src (n-1) len sc out
+    benchmarkEncodeLoop mode src level (n-1) len sc out
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -73,16 +73,16 @@ private def benchDecode (mode : UInt8) (src : RoBytes) (iters : UInt64) : BaseIO
         Io.emitU64 len
         return 0
 
-private def benchEncode (mode : UInt8) (src : RoBytes) (iters : UInt64) : BaseIO UInt64 := do
+private def benchEncode (mode : UInt8) (src : RoBytes) (level iters : UInt64) : BaseIO UInt64 := do
   match DeflateScratch.alloc () with
   | none => return 2
   | some sc =>
     match LinBuf.alloc (Deflate.capacity src) with
     | none => return sc.freeThen 2
     | some out =>
-      let some (sc, out) := encodeInto mode src 0 sc out | return 1
+      let some (sc, out) := encodeInto mode src level sc out | return 1
       let start ← Io.monoNanos
-      match benchmarkEncodeLoop mode src iters 0 sc out with
+      match benchmarkEncodeLoop mode src level iters 0 sc out with
       | none => return 1
       | some len =>
         let stop ← Io.monoNanos
@@ -108,8 +108,12 @@ private def request (b : LinBuf) : BaseIO UInt64 := do
     let iters := if param = 0 then 1 else param
     benchDecode (mode - 16).toUInt8 src iters
   else if mode ≥ 19 && mode ≤ 21 then
-    let iters := if param = 0 then 1 else param
-    benchEncode (mode - 19).toUInt8 src iters
+    -- Benchmark encoding reserves the high byte for the level (0 defaults to 6).
+    let level := param >>> 24
+    if level > 9 then return 2
+    let rawIters := param &&& 0x00FFFFFF
+    let iters := if rawIters = 0 then 1 else rawIters
+    benchEncode (mode - 19).toUInt8 src level iters
   else
     return 2
 

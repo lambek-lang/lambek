@@ -3039,12 +3039,16 @@ private def compactExit (k : ArenaTy) (mark : Nat) (res : Value) : M Value := do
   let after ← toWord src.vs[1]!
   let [next,x] ← region [← fresh vt,← fresh res.ty] src.cs (fun done => do
     let keep := jump done [src,res]
+    -- Every ArenaTy encodes references as doubled indices. An odd root
+    -- has no outgoing arena edges, so the whole suffix can be discarded.
+    let rewind := do jump done [← truncateVec src mark,res]
     test (← alu .le after mark) keep (do
-      allocate vt (← lit 4096) (fun tmp => do
-        let (tmp,w) ← compactCall k mark tmp res.reg
-        let pre ← truncateVec (← arena) mark
-        let out ← runtimeCall `appendVec [pre,tmp]
-        jump done [out,← scalar res.ty w]) keep))
+      test (← odd res.reg) rewind (do
+        allocate vt (← lit 4096) (fun tmp => do
+          let (tmp,w) ← compactCall k mark tmp res.reg
+          let pre ← truncateVec (← arena) mark
+          let out ← runtimeCall `appendVec [pre,tmp]
+          jump done [out,← scalar res.ty w]) keep)))
     | throw "invalid compact exit"
   setArena next
   return x

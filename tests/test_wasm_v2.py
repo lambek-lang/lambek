@@ -115,16 +115,27 @@ import LambekText.PrintLirt
 import LambekBackend.EmitWasmTests
 open LambekSpec LambekBackend.EmitWasmTests
 def main (files : List String) : IO Unit := do
-  let tests := [countdown false, countdown true, staticClosure, VerifyTests.vectorDispatch, signedBoundary]
+  let tests := [countdown false, countdown true, staticClosure, VerifyTests.vectorDispatch, signedBoundary,
+                reuse, growth, mergeSplit, alignedCell 64, alignedCell 4096, alignedCell 65536, failures]
   for path in files, p in tests do
     IO.FS.writeFile path (LambekText.printLirt p)
 """
 
 
-def tail_calls(tmp):
-    paths = [tmp / f"{stem}.lirt" for stem in ("direct", "indirect", "closure", "vector", "boundary")]
+def extra_cases(tmp):
+    # Wasmtime refuses memory.grow beyond these page budgets. The pinned
+    # four-cell case leaves less than a page for all allocator metadata.
+    pages = {"reuse": 32, "growth": 2048, "merge-split": 65, "align64": 2,
+             "align4096": 2, "align65536": 2, "failures": 32}
+    paths = [tmp / f"{stem}.lirt" for stem in ("direct", "indirect", "closure", "vector", "boundary", *pages)]
     checked(*LAKE, "env", "lean", "--stdin", "--run", "-", *paths, data=EXTRA_INPUTS)
-    direct, indirect, closure, vector, boundary = paths
+    direct, indirect, closure, vector, boundary, *heap = paths
+    for src in heap:
+        module = compile_wasm(src, tmp, "--no-opt")
+        limit = pages[src.stem] * 65536
+        out = checked(*WASMTIME, "-W", f"max-memory-size={limit}", module)
+        require(not out, f"unexpected output from {module.name}")
+        print(f"{module.name} passed with a {limit // 1024} KiB linear memory limit")
     for src, op in [(direct, b"return_call"), (indirect, b"return_call_indirect")]:
         module = compile_wasm(src, tmp, "--no-opt")
         listing = checked("wasm-objdump", "-d", module)
@@ -178,7 +189,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="lambek-wasm-") as dirname:
         tmp = Path(dirname)
         fixtures(tmp)
-        tail_calls(tmp)
+        extra_cases(tmp)
         zip_parity(tmp)
 
 

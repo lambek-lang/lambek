@@ -79,6 +79,7 @@ private def nanoClock : Bytes :=
 -- Helpers follow all function imports, in declaration order.
 private inductive Helper where
   | read | write | clock | emit | alloc | mulHi | free | hasFeat
+  | sizeClass | insertFree | unlinkFree | findFree
 
 private def helper (base : Nat) (k : Helper) := base + k.ctorIdx
 
@@ -94,19 +95,128 @@ private def decimal (base : Nat) : Bytes :=
 
 private def failAlloc : Bytes := [0x04,0x40] ++ c64 0 ++ [0x0f,0x0b]
 
--- hp is global 0. Check the entire interval in i64 before wrapping an
--- address. Neither a rejected alignment nor failed growth advances hp.
-private def allocate : Bytes :=
+/-! Boundary tags. The linear cell owns only the payload. Its base is saved
+eight bytes below the aligned pointer. Blocks are multiples of 16, at least
+48 bytes, and never adjacent when free. Only free blocks have footers.
+Globals 0, 2 and 3 hold hp, the initial hp and the nonempty class mask. -/
+private def hpWord : Bytes := [0x23,0]
+private def freeMask : Bytes := [0x23,3]
+private def blockSize : Bytes := c64 (2^64-16) ++ [0x83]
+private def plus (x y : Bytes) := x ++ y ++ [0x7c]
+private def minus (x y : Bytes) := x ++ y ++ [0x7d]
+private def read64 (addr : Bytes) (off := 0) := addr ++ [0xa7] ++ load 8 off
+private def write64 (addr val : Bytes) (off := 0) := addr ++ [0xa7] ++ val ++ store 8 off
+private def headAddr (idx : Bytes) := plus (c64 64) (idx ++ c64 3 ++ [0x86])
+private def classBit (idx : Bytes) := c64 1 ++ idx ++ [0x86]
+
+-- Floor classes: exact 16-byte steps from 32 to 112 (32 is unused),
+-- four bins per octave for exponents 7..10, then two for 11..31.
+-- The leading bit is included in the shifted value, hence the bias.
+private def sizeClass : Bytes :=
+  let sz := getL 0
+  let e := getL 1
+  let bins := fun (bits first start : Nat) =>
+    minus e (c64 first) ++ c64 bits ++ [0x86] ++
+    sz ++ minus e (c64 bits) ++ [0x88,0x7c] ++ c64 (start - 2^bits) ++ [0x7c]
+  sz ++ c64 128 ++ [0x54,0x04,0x7e] ++
+    minus (sz ++ c64 4 ++ [0x88]) (c64 2) ++ [0x05] ++
+    minus (c64 63) (sz ++ [0x79]) ++ tee 1 ++ c64 11 ++ [0x54,0x04,0x7e] ++
+      bins 2 7 6 ++ [0x05] ++ bins 1 11 22 ++ [0x0b,0x0b]
+
+-- Both a split tail and a maximal coalesced hole have a live successor.
+private def insertFree (rt : Nat) : Bytes :=
+  let base := getL 0
+  let sz := getL 1
+  let idx := getL 2
+  let old := getL 3
+  let after := plus base sz
+  write64 base sz ++ write64 (minus after (c64 8)) sz ++
+  write64 after (read64 after ++ c64 2 ++ [0x84]) ++
+  sz ++ call (helper rt .sizeClass) ++ setL 2 ++
+  read64 (headAddr idx) ++ setL 3 ++
+  write64 base (c64 0) 8 ++ write64 base old 16 ++
+  old ++ nonzero ++ [0x04,0x40] ++ write64 old base 8 ++ [0x0b] ++
+  write64 (headAddr idx) base ++ freeMask ++ classBit idx ++ [0x84,0x24,3]
+
+private def unlinkFree (rt : Nat) : Bytes :=
+  let base := getL 0
+  let prev := getL 1
+  let next := getL 2
+  let idx := getL 3
+  read64 base 8 ++ setL 1 ++ read64 base 16 ++ setL 2 ++
+  prev ++ nonzero ++ [0x04,0x40] ++ write64 prev next 16 ++ [0x05] ++
+    read64 base ++ call (helper rt .sizeClass) ++ setL 3 ++
+    write64 (headAddr idx) next ++
+    next ++ [0x50,0x04,0x40] ++ freeMask ++ classBit idx ++ [0x85,0x24,3,0x0b,0x0b] ++
+  next ++ nonzero ++ [0x04,0x40] ++ write64 next prev 8 ++ [0x0b]
+
+-- Only the floor head needs a size check. Strictly higher classes fit
+-- unconditionally. Shifting ...1110 by 63 yields zero even in Wasm.
+private def findFree (rt : Nat) : Bytes :=
+  let idx := getL 1
+  let head := getL 2
+  getL 0 ++ call (helper rt .sizeClass) ++ setL 1 ++
+  read64 (headAddr idx) ++ tee 2 ++ nonzero ++ [0x04,0x40] ++
+    read64 head ++ getL 0 ++ [0x5a,0x04,0x40] ++ head ++ [0x0f,0x0b,0x0b] ++
+  freeMask ++ c64 (2^64-2) ++ idx ++ [0x86,0x83] ++ tee 2 ++ [0x50,0x04,0x7e] ++
+    c64 0 ++ [0x05] ++ read64 (headAddr (getL 2 ++ [0x7a])) ++ [0x0b]
+
+-- Allocation locals: size, alignment, need, base, end/available, pages/remainder.
+-- All interval arithmetic precedes i32.wrap. Failure never advances hp.
+private def bumpHeap : Bytes :=
+  hpWord ++ tee 3 ++ getL 2 ++ [0x7c] ++ tee 4 ++ c64 (2^32-1) ++ [0x56] ++ failAlloc ++
+  plus (getL 4) (c64 65535) ++ c64 16 ++ [0x88] ++ tee 5 ++
+  [0x3f,0,0xad,0x56,0x04,0x40] ++
+    getL 5 ++ [0xa7,0x3f,0,0x6b,0x40,0] ++ c32 (2^32-1) ++ [0x46] ++ failAlloc ++
+  [0x0b] ++ getL 4 ++ [0x24,0]
+
+private def reuseBlock (rt : Nat) : Bytes :=
+  let need := getL 2
+  let base := getL 3
+  let after := plus base (getL 4)
+  base ++ call (helper rt .unlinkFree) ++
+  read64 base ++ tee 4 ++ need ++ [0x7d] ++ tee 5 ++ c64 48 ++ [0x5a,0x04,0x40] ++
+    plus base need ++ getL 5 ++ call (helper rt .insertFree) ++ [0x05] ++
+    -- Absorb a short tail. No listed hole ever ends at hp.
+    write64 after (read64 after ++ c64 (2^64-3) ++ [0x83]) ++ getL 4 ++ setL 2 ++ [0x0b]
+
+private def allocate (rt : Nat) : Bytes :=
   let limit := c64 (2^32-1)
-  getL 0 ++ limit ++ [0x56] ++ getL 1 ++ limit ++ [0x56,0x72] ++
-  getL 1 ++ [0x50,0x72] ++ getL 1 ++ getL 1 ++ c64 1 ++ [0x7d,0x83] ++
+  let size := getL 0
+  let align := getL 1
+  let need := getL 2
+  let base := getL 3
+  size ++ limit ++ [0x56] ++ align ++ limit ++ [0x56,0x72] ++
+  align ++ [0x50,0x72] ++ align ++ minus align (c64 1) ++ [0x83] ++
   nonzero ++ [0x72] ++ failAlloc ++
-  [0x23,0] ++ getL 1 ++ [0x7c] ++ c64 1 ++ [0x7d] ++ c64 0 ++ getL 1 ++
-  [0x7d,0x83] ++ tee 2 ++ getL 0 ++ [0x7c] ++ tee 3 ++ limit ++ [0x56] ++ failAlloc ++
-  getL 3 ++ c64 65535 ++ [0x7c] ++ c64 16 ++ [0x88] ++ setL 4 ++
-  getL 4 ++ [0x3f,0,0xad,0x56,0x04,0x40] ++
-  getL 4 ++ [0xa7,0x3f,0,0x6b,0x40,0] ++ c32 (2^32-1) ++ [0x46] ++
-  failAlloc ++ [0x0b] ++ getL 3 ++ [0x24,0] ++ getL 2
+  choose (align ++ c64 16 ++ [0x54]) (c64 16) align ++ setL 1 ++
+  choose (size ++ c64 32 ++ [0x54]) (c64 32) size ++ align ++ [0x7c] ++
+  c64 15 ++ [0x7c] ++ blockSize ++ tee 2 ++ limit ++ [0x56] ++ failAlloc ++
+  need ++ call (helper rt .findFree) ++ tee 3 ++ [0x50,0x04,0x40] ++
+    bumpHeap ++ [0x05] ++ reuseBlock rt ++ [0x0b] ++
+  write64 base (need ++ c64 1 ++ [0x84]) ++
+  -- alignUp(base + 16, align) fits in the reserved alignment slack.
+  plus (plus base (c64 15)) align ++ minus (c64 0) align ++ [0x83] ++ setL 0 ++
+  write64 (minus (getL 0) (c64 8)) base ++ getL 0
+
+private def freeCell (rt : Nat) : Bytes :=
+  let base := getL 2
+  let sz := getL 3
+  let neighbor := getL 4
+  let hdr := getL 5
+  let unlink := call (helper rt .unlinkFree)
+  getL 0 ++ [0x50,0x04,0x40,0x0f,0x0b] ++
+  read64 (minus (getL 0) (c64 8)) ++ setL 2 ++
+  read64 base ++ tee 5 ++ blockSize ++ setL 3 ++
+  -- A previous footer is valid exactly when PREV_FREE is set.
+  base ++ [0x23,2,0x56] ++ hdr ++ c64 2 ++ [0x83] ++ nonzero ++ [0x71,0x04,0x40] ++
+    read64 (minus base (c64 8)) ++ setL 4 ++
+    minus base neighbor ++ tee 2 ++ unlink ++ plus sz neighbor ++ setL 3 ++ [0x0b] ++
+  plus base sz ++ tee 4 ++ hpWord ++ [0x54,0x04,0x40] ++
+    read64 neighbor ++ tee 5 ++ c64 1 ++ [0x83,0x50,0x04,0x40] ++
+      neighbor ++ unlink ++ plus sz (hdr ++ blockSize) ++ setL 3 ++ [0x0b,0x0b] ++
+  plus base sz ++ hpWord ++ [0x51,0x04,0x40] ++ base ++ [0x24,0,0x0f,0x0b] ++
+  base ++ sz ++ call (helper rt .insertFree)
 
 -- Karatsuba in base B = 2^32. With z0 = a₀b₀ and z2 = a₁b₁ the
 -- cross term is z0 + z2 + D, where D = (a₁-a₀)(b₀-b₁). The magnitude
@@ -125,8 +235,10 @@ private def highProduct : Bytes :=
 private def runtime (base : Nat) : List (Bytes × Bytes) :=
   [(wordsType 3 1, body 0 (fd 0)), (wordsType 3 1, body 0 (fd 1)),
    (wordsType 0 1, body 0 nanoClock), (wordsType 1 0, body 2 (decimal base)),
-   (wordsType 2 1, body 3 allocate), (wordsType 2 1, body 5 highProduct),
-   (wordsType 2 0, body 0 []), (wordsType 1 1, body 0 (c64 0))]
+   (wordsType 2 1, body 4 (allocate base)), (wordsType 2 1, body 5 highProduct),
+   (wordsType 2 0, body 4 (freeCell base)), (wordsType 1 1, body 0 (c64 0)),
+   (wordsType 1 1, body 1 sizeClass), (wordsType 2 0, body 2 (insertFree base)),
+   (wordsType 1 0, body 3 (unlinkFree base)), (wordsType 1 1, body 2 (findFree base))]
 
 private def mulHigh (base : Nat) (sign : Bool) (w : IntWidth) (x y : Bytes) : Bytes :=
   if w != .u64 then
@@ -402,7 +514,7 @@ private def memory (c : Ctx) (op : MemOp) : Result Bytes := do
     return c.get r ++ c64 field.off ++ [0x7c] ++ c.put d
   | .pushStack n a _ _ _ _ len r _ .. => return pushStack c n a len r
   | .popStack r .. => return c.get r ++ c64 8 ++ [0x7d,0xa7] ++ load 8 ++ [0x24,1]
-  | .freeCell .. => return [] -- A bump arena lives until the WASI command exits.
+  | .freeCell ptr .. => return c.get ptr ++ c64 0 ++ call (helper c.helpers .free)
   | .staticPtr r len _ _ id =>
     let st ← need (c.env.constants.get id) "missing static"
     let stride ← need (c.env.sizeOfElem st.elemTy) "missing static stride"
@@ -731,7 +843,7 @@ private def alignUp (x a : Nat) := (x+a-1)/a*a
 private def place (ss : List StaticDecl) : Table Nat × Nat :=
   ss.foldl (fun (t,n) s =>
     let base := alignUp n s.align
-    (t.put s.id base,base + max 1 s.bytes.length)) (Table.nil,64)
+    (t.put s.id base,base + max 1 s.bytes.length)) (Table.nil,576) -- 64 zero-initialized list heads at 64..575
 
 private def segment (m : ModuleCtx) (s : StaticDecl) : Result Bytes := do
   let addr ← need (m.data.get s.id) "missing data address"
@@ -834,7 +946,7 @@ private def assemble (p : Prog) (certLive : List (FuncId × List Nat × Nat) := 
   return (wasmSection 1 (vec signatures) ++ wasmSection 2 (vec (wasi ++ extra)) ++
     wasmSection 3 (vec indices) ++ wasmSection 4 (vec [[0x70,0] ++ u start]) ++
     wasmSection 5 (vec [[0] ++ u ((hp+65535)/65536)]) ++
-    wasmSection 6 (vec [globalVar hp,globalVar sp]) ++ wasmSection 7 (vec exports) ++
+    wasmSection 6 (vec [globalVar hp,globalVar sp,globalVar hp,globalVar 0]) ++ wasmSection 7 (vec exports) ++
     wasmSection 9 (vec [elems]) ++ wasmSection 10 (vec (rt.map Prod.snd ++ code ++ [startup])) ++
     wasmSection 11 (vec segments))
 

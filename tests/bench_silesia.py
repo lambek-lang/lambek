@@ -4,8 +4,7 @@
 Build external/lean-zip's silesiaBench once (see examples/silesia_bench_report.md),
 or pass --lean-zip-bin and --silesia-dir explicitly.
 Without overrides, use the existing extraction/backend tools and build temporary
-binaries. A Lambek override names a stock Main executable, or a {level} template
-for a full set of benchmark executables (6 = stock, 1 and 9 = timed variants).
+binaries. Each Lambek override names one stock Main executable for all levels.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -45,8 +44,8 @@ CORPUS = {
     "x-ray": "7de9fce1405dc44ae5e6813ed21cd5751e761bd4265655a005d39b9685d1c9ad",
 }
 
-# Each program links exactly one library. Match Main's allocation order:
-# prepare state and destination, time one operation, write after stopping.
+# Each program links exactly one library. Like Main, warm up once with
+# the same state and output allocation before timing one operation.
 HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
@@ -60,6 +59,8 @@ HARNESS = r"""
 #define z_stream zng_stream
 #define deflateInit2 zng_deflateInit2
 #define inflateInit2 zng_inflateInit2
+#define deflateReset zng_deflateReset
+#define inflateReset zng_inflateReset
 #define deflate zng_deflate
 #define inflate zng_inflate
 #define deflateEnd zng_deflateEnd
@@ -92,32 +93,42 @@ int main(int argc, char **argv) {
     struct libdeflate_compressor *c = enc ? libdeflate_alloc_compressor(level) : NULL;
     struct libdeflate_decompressor *d = enc ? NULL : libdeflate_alloc_decompressor();
     CHECK(c || d);
-    uint64_t start = now();
-    if (enc) {
-        size = (raw ? libdeflate_deflate_compress : gz ? libdeflate_gzip_compress :
-                libdeflate_zlib_compress)(c, in, n, out, cap);
-        CHECK(size);
-    } else {
-        CHECK((raw ? libdeflate_deflate_decompress : gz ? libdeflate_gzip_decompress :
-               libdeflate_zlib_decompress)(d, in, n, out, cap, &size) == LIBDEFLATE_SUCCESS);
-    }
-    uint64_t ns = now() - start;
-    if (enc) libdeflate_free_compressor(c);
-    else libdeflate_free_decompressor(d);
 #else
     z_stream s = {0};
     int bits = raw ? -15 : gz ? 31 : 15;
     if (enc) CHECK(deflateInit2(&s, level, Z_DEFLATED, bits, 8, Z_DEFAULT_STRATEGY) == Z_OK);
     else CHECK(inflateInit2(&s, bits) == Z_OK);
-    s.next_in = in;
-    s.avail_in = n;
-    s.next_out = out;
-    s.avail_out = cap;
-    uint64_t start = now();
-    int status = enc ? deflate(&s, Z_FINISH) : inflate(&s, Z_FINISH);
+#endif
+    uint64_t start = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+#ifndef LIBDEFLATE
+        if (pass) CHECK((enc ? deflateReset(&s) : inflateReset(&s)) == Z_OK);
+        s.next_in = in;
+        s.avail_in = n;
+        s.next_out = out;
+        s.avail_out = cap;
+#endif
+        if (pass) start = now();
+#ifdef LIBDEFLATE
+        if (enc) {
+            size = (raw ? libdeflate_deflate_compress : gz ? libdeflate_gzip_compress :
+                    libdeflate_zlib_compress)(c, in, n, out, cap);
+            CHECK(size);
+        } else {
+            CHECK((raw ? libdeflate_deflate_decompress : gz ? libdeflate_gzip_decompress :
+                   libdeflate_zlib_decompress)(d, in, n, out, cap, &size) == LIBDEFLATE_SUCCESS);
+        }
+#else
+        int status = enc ? deflate(&s, Z_FINISH) : inflate(&s, Z_FINISH);
+        CHECK(status == Z_STREAM_END && !s.avail_in);
+        size = s.total_out;
+#endif
+    }
     uint64_t ns = now() - start;
-    CHECK(status == Z_STREAM_END && !s.avail_in);
-    size = s.total_out;
+#ifdef LIBDEFLATE
+    if (enc) libdeflate_free_compressor(c);
+    else libdeflate_free_decompressor(d);
+#else
     CHECK((enc ? deflateEnd(&s) : inflateEnd(&s)) == Z_OK);
 #endif
     f = fopen(argv[6], "wb");
@@ -140,51 +151,34 @@ def build(*args):
 
 def binaries(args, work):
     bins = {"lean-zip": args.lean_zip_bin.resolve(strict=True)}
-    # Refuse to mix backend versions if a concurrent build replaces a tool.
-    tools = {}
-    for level in (6, 1, 9):
-        missing = []
-        for backend in LAMBEK:
-            override = getattr(args, f"lambek_{backend}_bin")
-            if override and (level == 6 or "{level}" in override):
-                exe = Path(override.format(level=level)).resolve(strict=True)
-            else:
-                missing.append(backend)
-                exe = work / f"{backend}{level}"
-            bins[f"{backend}{level}"] = exe
-        if not missing:
-            continue
-        for tool in ["extract", *missing]:
-            path = TOOLS / f"lambek_{tool}"
-            if path not in tools:
-                tools[path] = path.stat()
-        lirb = work / f"level{level}.lirb"
-        source = ["--module", "LambekZip.Main"]
-        if level != 6:
-            # The stock benchmark loop fixes level 0 (= L6). Specialize only
-            # that argument; leave the single-shot protocol and codec intact.
-            main = (ROOT / "lean/LambekZip/Main.lean").read_text()
-            call = "encodeInto mode src 0 sc out"
-            if main.count(call) != 1:
-                raise RuntimeError("Main's timed encoder has changed")
-            copy = lirb.with_suffix(".lean")
-            copy.write_text(main.replace(call, f"encodeInto mode src {level} sc out"))
-            source = ["--file", copy]
-        build(TOOLS / "lambek_extract", *source, "--entry", "LambekZip.Main.runMain",
+    missing = []
+    for backend in LAMBEK:
+        override = getattr(args, f"lambek_{backend}_bin")
+        if override:
+            bins[backend] = override.resolve(strict=True)
+        else:
+            missing.append(backend)
+            bins[backend] = work / backend
+    if missing:
+        # Refuse to mix backend versions if a concurrent build replaces a tool.
+        tools = [TOOLS / f"lambek_{name}" for name in ("extract", *missing)]
+        before = {path: path.stat() for path in tools}
+        lirb = work / "zip.lirb"
+        build(TOOLS / "lambek_extract", "--module", "LambekZip.Main", "--entry", "LambekZip.Main.runMain",
               "--emit", "lirb", "--out", lirb)
         if "native" in missing:
-            build(TOOLS / "lambek_native", "--arch", "x86_64", lirb, "-o", bins[f"native{level}"])
+            build(TOOLS / "lambek_native", "--arch", "x86_64", lirb, "-o", bins["native"])
         if "llvm" in missing:
             ir = lirb.with_suffix(".ll")
             build(TOOLS / "lambek_llvm", lirb, "--target", "x86_64", "-o", ir)
             prefix = subprocess.check_output(["lean", "--print-prefix"], cwd=ROOT, text=True).strip()
             build("clang", "--target=x86_64-unknown-linux-gnu", "-O3", "-march=native",
                   "-static", "-nostdlib", f"--ld-path={prefix}/bin/ld.lld", "-mcx16",
-                  ir, ROOT / "runtime/llvm_rt_x86_64.s", "-o", bins[f"llvm{level}"])
-    for path, before in tools.items():
-        after = path.stat()
-        if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
-            raise RuntimeError(f"{path} changed while building benchmark programs")
+                  ir, ROOT / "runtime/llvm_rt_x86_64.s", "-o", bins["llvm"])
+        for path, old in before.items():
+            new = path.stat()
+            if (old.st_ino, old.st_mtime_ns) != (new.st_ino, new.st_mtime_ns):
+                raise RuntimeError(f"{path} changed while building benchmark programs")
     src = work / "bench.c"
     src.write_text(HARNESS)
     for name, flags in [("zlib", ["-lz"]), ("libdeflate", ["-DLIBDEFLATE", "-ldeflate"]),
@@ -218,9 +212,8 @@ def sample(bins, codec, fmt, level, src, dst, warmup):
         mode = list(FORMATS).index(fmt) + (3 if level else 0)
         # Stock mode 0..5 is the correctness gate. Mode 16..21 prints only
         # two integers. Never measure the process or infer time from I/O.
-        exe = bins[codec + str(6 if warmup else level or 6)]
-        header = (mode, level) if warmup else (mode + 16, 1)
-        result = subprocess.check_output([exe], input=struct.pack("<II", *header) + src.read_bytes())
+        header = (mode, level) if warmup else (mode + 16, (level << 24) | 1)
+        result = subprocess.check_output([bins[codec]], input=struct.pack("<II", *header) + src.read_bytes())
         if warmup:
             return 0, len(result), result
         output = None
@@ -315,8 +308,8 @@ def summarize(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lambek-llvm-bin")
-    parser.add_argument("--lambek-native-bin")
+    parser.add_argument("--lambek-llvm-bin", type=Path)
+    parser.add_argument("--lambek-native-bin", type=Path)
     parser.add_argument("--lean-zip-bin", type=Path, default=LEAN_ZIP / ".lake/build/bin/silesiaBench")
     parser.add_argument("--silesia-dir", type=Path, default=EXTERNAL / "silesia")
     parser.add_argument("--runs", type=int, default=3)

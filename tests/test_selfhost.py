@@ -7,6 +7,7 @@ lambekc and lambekc.lirb. On Linux, --full also checks LLVM and Kernel;
 pass --rpi400 [SSH_HOST] to repeat both target builds on the board.
 LAMBEK_SELFHOST_RSS_MIB sets the compiler RSS limit (default 2650 MiB,
 checked at exit on macOS).
+LAMBEK_SELFHOST_TIMEOUT_S limits each child to 1800 seconds by default.
 """
 
 import argparse
@@ -30,6 +31,7 @@ LAKE = ("flock", "/tmp/lambek-v2-lake.lock", "env", "LEAN_NUM_THREADS=1",
         "lake", "--wfail", "build")
 MODULE = "LambekOracles.SelfHost"
 RSS_LIMIT_MIB = int(os.environ.get("LAMBEK_SELFHOST_RSS_MIB", "2650"))
+TIMEOUT_S = int(os.environ.get("LAMBEK_SELFHOST_TIMEOUT_S", "1800"))
 
 
 def run(*cmd, data=b"", output=None, expected=0, label=None, limit_mib=None):
@@ -42,20 +44,21 @@ def run(*cmd, data=b"", output=None, expected=0, label=None, limit_mib=None):
         stopped = None
         with subprocess.Popen(cmd, cwd=ROOT, stdin=src, stdout=dst) as proc:
             try:
-                while limit_mib and not ON_MAC:
+                while True:
                     pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
                     if pid:
                         break
-                    memory = Path(f"/proc/{proc.pid}/status").read_text()
-                    peak = re.search(r"^VmHWM:\s+(\d+)", memory, re.M)
-                    if peak and int(peak[1]) >= limit_mib * 1024:
-                        stopped = next((s for s in memory.splitlines() if s.startswith("VmSize:")), "")
-                        proc.kill()
-                        _, status, usage = os.wait4(proc.pid, 0)
-                        break
+                    if time.monotonic() - start >= TIMEOUT_S:
+                        raise subprocess.TimeoutExpired(cmd, TIMEOUT_S)
+                    if limit_mib and not ON_MAC:
+                        memory = Path(f"/proc/{proc.pid}/status").read_text()
+                        peak = re.search(r"^VmHWM:\s+(\d+)", memory, re.M)
+                        if peak and int(peak[1]) >= limit_mib * 1024:
+                            stopped = next((s for s in memory.splitlines() if s.startswith("VmSize:")), "")
+                            proc.kill()
+                            _, status, usage = os.wait4(proc.pid, 0)
+                            break
                     time.sleep(0.01)
-                else:
-                    _, status, usage = os.wait4(proc.pid, 0)
                 proc.returncode = os.waitstatus_to_exitcode(status)
             except BaseException:
                 proc.kill()

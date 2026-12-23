@@ -67,50 +67,50 @@ Both Lambek and the C harnesses (`libdeflate` HEAD `01c8a30` built with `-O3 -ma
 
 ---
 
-## 3. Local Intel Core i7-9750H (AVX2, `tests/bench_silesia.py`, 720 / 720 Verified)
+## 3. Local Intel Core i7-9750H (AVX2, Stock `tests/bench_silesia.py`, 720 / 720 Verified)
 
-> **Methodological caveat:** Since `LambekZip/Main.lean` added an output-buffer warmup pass before `Io.monoNanos` inside `benchDecode`/`benchEncode`, whereas `tests/bench_silesia.py`'s 1-iteration C harness allocates a cold `malloc(64 MiB)` output buffer per invocation without pre-touching pages, single-shot decode timings in `bench_silesia.py` include minor page faults for C `zlib`/`zlib-ng`/`libdeflate` but not for `lambek-zip`. Use **§2 (Xeon AVX-512)** above — where both Lambek and C pre-warm identically — for strict apples-to-apples decode comparison against `libdeflate`. Compression is compute-bound and largely unaffected by output page faults.
+Both `lambek-zip` (single stock binary per backend, benchmark compression level passed in header) and the C harnesses (`zlib`, `zlib-ng`, `libdeflate`) perform a symmetric untimed warmup pass into `out` before timing (`CPUs 2 & 3`, `runs=3`, `no_turbo=1` 2.6 GHz local host).
 
-### Decompression Summary (`bench_silesia.py`, CPUs 2 & 3, `runs=3`, Corpus / Geomean MB/s)
+### Decompression Summary (`bench_silesia.py`, CPUs 2 & 3, `runs=3`, Symmetric Warmed, Corpus / Geomean MB/s)
 
-| Format | `lambek-zip` LLVM (`-v3`) | Ring-0 `lambek-zip` Native | `kim-em/lean-zip` (`-flto`) | C `zlib` | C `zlib-ng` | C `libdeflate` |
+| Format | `lambek-zip` LLVM (`-march=native`) | Ring-0 `lambek-zip` Native | `kim-em/lean-zip` (`-flto`) | C `zlib` | C `zlib-ng` | C `libdeflate` |
 |---|---:|---:|---:|---:|---:|---:|
-| **`raw`** | `914.2` / `944.7` | `598.7` / `623.7` | `195.8` / `197.0` | `328.5` / `321.3` | `476.7` / `486.8` | `686.1` / `671.8` |
-| **`zlib`** | `850.1` / `872.4` | `567.0` / `587.0` | `74.7` / `77.5` | `279.4` / `275.9` | `542.6` / `535.2` | `652.3` / `638.0` |
-| **`gzip`** | `863.8` / `887.9` | `555.6` / `570.1` | `97.9` / `105.2` | `279.2` / `272.9` | `544.2` / `535.3` | `657.2` / `642.1` |
+| **`raw`** | **`871.0` / `902.2`** | `548.0` / `575.0` | `143.1` / `145.7` | `358.8` / `357.6` | `660.4` / `668.8` | `846.4` / `851.5` |
+| **`zlib`** | **`712.0` / `737.0`** | `440.8` / `472.4` | `62.8` / `63.8` | `321.8` / `320.0` | `536.4` / `567.6` | `666.8` / `712.7` |
+| **`gzip`** | `764.3` / `750.2` | `474.4` / `466.5` | `82.6` / `87.8` | `253.3` / `261.3` | `580.5` / `562.5` | **`803.2` / `808.2`** |
 
-### Compression Summary (`bench_silesia.py`, CPUs 2 & 3, `runs=3`, Ratio % @ Corpus MB/s)
+### Compression Summary (`bench_silesia.py`, CPUs 2 & 3, `runs=3`, Symmetric Warmed, Ratio % @ Corpus MB/s)
 
-| Format & Level | `lambek-zip` LLVM (`-v3`) | Ring-0 `lambek-zip` Native | `kim-em/lean-zip` (`-flto`) | C `zlib` | C `zlib-ng` | C `libdeflate` |
+| Format & Level | `lambek-zip` LLVM (`-march=native`) | Ring-0 `lambek-zip` Native | `kim-em/lean-zip` (`-flto`) | C `zlib` | C `zlib-ng` | C `libdeflate` |
 |---|---:|---:|---:|---:|---:|---:|
-| **`raw L1`** | `34.11%` @ `60.1` | `34.11%` @ `33.3` | `38.33%` @ `188.9` | `36.45%` @ `74.6` | `44.41%` @ `173.3` | `34.68%` @ `161.2` |
-| **`zlib L1`** | `34.11%` @ `74.9` | `34.11%` @ `36.6` | `38.33%` @ `68.6` | `36.45%` @ `70.4` | `44.41%` @ `214.4` | `34.68%` @ `156.6` |
-| **`raw L6`** | `33.24%` @ `53.9` | `33.24%` @ `35.6` | `32.02%` @ `20.6` | `32.19%` @ `23.3` | `32.51%` @ `56.6` | `31.85%` @ `66.6` |
-| **`zlib L6`** | `33.24%` @ `48.6` | `33.24%` @ `33.3` | `32.02%` @ `19.1` | `32.19%` @ `24.6` | `32.51%` @ `65.5` | `31.85%` @ `58.0` |
-| **`gzip L6`** | `33.24%` @ `51.3` | `33.24%` @ `28.4` | `32.02%` @ `16.2` | `32.19%` @ `20.8` | `32.51%` @ `54.6` | `31.85%` @ `79.4` |
-| **`raw L9`** | `32.81%` @ `30.6` | `32.81%` @ `23.1` | `31.37%` @ `1.6` | `31.92%` @ `8.4` | `31.88%` @ `20.2` | `31.48%` @ `24.1` |
-| **`zlib L9`** | `32.81%` @ `38.5` | `32.81%` @ `23.1` | `31.37%` @ `1.5` | `31.92%` @ `9.0` | `31.88%` @ `18.0` | `31.48%` @ `26.1` |
+| **`raw L1`** | `34.11%` @ `54.8` | `34.11%` @ `23.8` | `38.33%` @ `182.3` | `36.45%` @ `79.3` | `44.41%` @ `155.3` | `34.68%` @ `189.3` |
+| **`zlib L1`** | `34.11%` @ `58.4` | `34.11%` @ `26.2` | `38.33%` @ `68.5` | `36.45%` @ `77.0` | `44.41%` @ `191.6` | `34.68%` @ `182.4` |
+| **`raw L6`** | `33.24%` @ `42.1` | `33.24%` @ `26.2` | `32.02%` @ `16.6` | `32.19%` @ `23.6` | `32.51%` @ `59.7` | `31.85%` @ `60.7` |
+| **`zlib L6`** | `33.24%` @ `36.0` | `33.24%` @ `23.4` | `32.02%` @ `13.7` | `32.19%` @ `19.8` | `32.51%` @ `42.4` | `31.85%` @ `76.5` |
+| **`gzip L6`** | **`33.24%` @ `51.3`** | `33.24%` @ `24.6` | `32.02%` @ `13.7` | `32.19%` @ `19.4` | `32.51%` @ `44.5` | `31.85%` @ `42.8` |
+| **`raw L9`** | **`32.81%` @ `35.6`** | `32.81%` @ `21.2` | `31.37%` @ `1.3` | `31.92%` @ `7.7` | `31.88%` @ `12.9` | `31.48%` @ `24.6` |
+| **`zlib L9`** | **`32.81%` @ `30.6`** | `32.81%` @ `17.2` | `31.37%` @ `1.2` | `31.92%` @ `7.5` | `31.88%` @ `13.5` | `31.48%` @ `21.3` |
 
-### Per-File Local Decompression Breakdown (`bench_silesia.py`, `gzip` & `raw`, MB/s)
+### Per-File Local Decompression Breakdown (`bench_silesia.py`, Symmetric Warmed, `gzip` & `raw`, MB/s)
 
 | File | Raw Bytes | `gzip` LLVM | `gzip` Native | `gzip` `lean-zip` | `gzip` `zlib` | `gzip` `zlib-ng` | `gzip` `libdeflate` | `raw` LLVM | `raw` Native | `raw` `zlib` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `mozilla` | `51,220,480` | `644.5` | `416.3` | `82.5` | `255.5` | `469.6` | `581.6` | `677.0` | `441.7` | `296.5` |
-| `webster` | `41,458,703` | `1,112.5` | `741.4` | `87.5` | `259.9` | `561.3` | `667.8` | `1,212.9` | `808.3` | `305.7` |
-| `nci` | `33,553,445` | `2,114.2` | `1,428.3` | `120.5` | `501.2` | `1,107.6` | `1,209.7` | `2,480.2` | `1,773.7` | `723.9` |
-| `samba` | `21,606,400` | `1,054.6` | `672.6` | `136.0` | `340.3` | `688.6` | `817.5` | `1,129.9` | `744.6` | `416.0` |
-| `dickens` | `10,192,446` | `1,043.6` | `657.0` | `110.4` | `235.7` | `504.9` | `596.0` | `1,093.2` | `724.3` | `270.7` |
-| `osdb` | `10,085,684` | `804.4` | `497.9` | `112.2` | `273.4` | `533.0` | `694.2` | `882.1` | `551.3` | `320.3` |
-| `mr` | `9,970,564` | `887.6` | `547.6` | `110.4` | `256.7` | `495.0` | `629.9` | `936.0` | `594.7` | `294.3` |
-| `x-ray` | `8,474,240` | `425.8` | `270.3` | `73.9` | `181.2` | `285.1` | `353.2` | `419.5` | `274.6` | `186.7` |
-| `sao` | `7,251,944` | `384.6` | `237.4` | `80.1` | `215.0` | `329.5` | `409.2` | `387.6` | `243.1` | `240.9` |
-| `reymont` | `6,627,202` | `1,154.2` | `768.0` | `122.5` | `268.3` | `649.9` | `718.0` | `1,270.8` | `880.6` | `327.1` |
-| `ooffice` | `6,152,192` | `531.8` | `333.5` | `86.7` | `186.9` | `334.8` | `405.1` | `542.2` | `341.1` | `201.3` |
-| `xml` | `5,345,280` | `2,005.8` | `1,351.0` | `180.9` | `465.9` | `1,011.8` | `1,166.6` | `2,172.4` | `1,544.3` | `586.5` |
+| `mozilla` | `51,220,480` | `622.5` | `376.0` | `74.1` | `272.7` | `521.8` | `680.8` | `643.3` | `398.3` | `313.8` |
+| `webster` | `41,458,703` | `1,034.5` | `649.0` | `78.5` | `274.6` | `663.9` | `812.8` | `1,157.7` | `753.1` | `330.3` |
+| `nci` | `33,553,445` | `2,105.5` | `1,398.5` | `115.6` | `635.1` | `1,761.2` | `2,154.8` | `2,294.9` | `1,677.1` | `889.3` |
+| `samba` | `21,606,400` | `1,027.2` | `631.1` | `120.5` | `380.7` | `850.8` | `1,073.0` | `1,094.0` | `690.4` | `468.6` |
+| `dickens` | `10,192,446` | `992.0` | `606.7` | `99.4` | `256.6` | `573.5` | `699.4` | `1,053.5` | `662.3` | `288.0` |
+| `osdb` | `10,085,684` | `780.4` | `453.3` | `99.3` | `287.3` | `627.0` | `876.0` | `824.5` | `496.5` | `351.3` |
+| `mr` | `9,970,564` | `840.0` | `510.5` | `101.0` | `58.0` | `557.2` | `733.1` | `882.8` | `540.8` | `314.2` |
+| `x-ray` | `8,474,240` | `404.8` | `244.4` | `69.1` | `186.9` | `307.2` | `377.1` | `397.9` | `248.9` | `206.2` |
+| `sao` | `7,251,944` | `369.1` | `211.0` | `25.9` | `217.5` | `346.4` | `439.4` | `365.9` | `216.9` | `258.7` |
+| `reymont` | `6,627,202` | `240.0` | `181.5` | `110.9` | `298.9` | `169.2` | `958.6` | `1,212.1` | `807.3` | `355.2` |
+| `ooffice` | `6,152,192` | `517.7` | `310.2` | `79.0` | `201.7` | `362.1` | `456.6` | `550.0` | `336.5` | `225.6` |
+| `xml` | `5,345,280` | `1,889.9` | `1,209.9` | `165.9` | `535.6` | `1,479.1` | `1,862.8` | `2,089.4` | `1,441.4` | `744.9` |
 
 ---
 
 ## 4. Reproducibility
 
-- Local runner: [tests/bench_silesia.py](../tests/bench_silesia.py) (requires passing prebuilt `--lambek-llvm-bin` / `--lambek-native-bin` `{level}` templates until the script's `main.count(call) != 1` check is updated to match `Main.lean`'s two `encodeInto` sites and its C harness is updated to warm `out` symmetrically).
+- Local runner: [tests/bench_silesia.py](../tests/bench_silesia.py) runs stock without binary overrides (`python3 tests/bench_silesia.py --cpus 2,3 --runs 3`), building one stock `lambek-zip` binary per backend and warming all C and Lambek output buffers symmetrically.
 - All 12 Silesia files are SHA-256 pinned, every decode is verified byte-for-byte against the reference file, every encode is cross-decoded with Python `zlib`, and `lambek-zip` LLVM and Ring-0 native outputs are verified bit-for-bit identical across all 720 cells.

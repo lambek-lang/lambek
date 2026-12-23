@@ -250,8 +250,7 @@ def check_asm(elf, backend, front, n, certified):
     dump = run("objdump", "-d", "--no-show-raw-insn", elf)
     symbols = re.findall(r"^[0-9a-f]+ <(fn_\d+|lambek_entry)>:\n(.*?)(?=^[0-9a-f]+ <|\Z)",
                          dump, re.M | re.S)
-    # Clang drops the unused standalone chaseRoot, and unrolls the .lbk loop.
-    # Find all remaining chase bodies by their indexed U32 loads.
+    # Find chase bodies by their indexed U32 loads, even after inlining.
     load = re.compile(r"\bmovl?\s+\(%\w+,%\w+,4\),%")
     chase = {name: body for name, body in symbols if load.search(body)}
     expected = Counter(f"fn_{site[0]}" for site in front.sites)
@@ -262,10 +261,31 @@ def check_asm(elf, backend, front, n, certified):
 
     total = compares = 0
     for name, body in chase.items():
-        insns = re.findall(r"^\s*[0-9a-f]+:\s+(.+)$", body, re.M)
-        compares += sum(op.startswith("cmp") for op in insns)
-        jumps = [(cmp, jump.split()[0]) for cmp, jump in zip(insns, insns[1:])
-                 if jump.split()[0] in ("ja", "jae", "jb", "jbe")]
+        insns = re.findall(r"^\s*([0-9a-f]+):\s+(.+)$", body, re.M)
+        compares += sum(op.startswith("cmp") for _, op in insns)
+        jumps = []
+        saw_fill = False
+        for i, (pc, op) in enumerate(insns):
+            jump, *args = op.split()
+            if jump not in ("ja", "jae", "jb", "jbe"):
+                continue
+            cmp = insns[i - 1][1] if i else ""
+            if backend == "llvm":
+                detail = f"{elf.name} {name} unexpected {jump} at {pc} after {cmp}\n{body}"
+                match = re.fullmatch(r"cmp[lq]?\s+(\$0x[0-9a-f]+|%\w+),%\w+", cmp)
+                require(match, detail)
+                limit = match[1]
+                if jump == "jb":
+                    # Inlined fillForest advances four elements per iteration.
+                    # A bounds check can also jump backward.
+                    require(name == "fn_0" and not saw_fill and limit == f"${n - 4:#x}"
+                            and int(insns[0][0], 16) <= int(args[0], 16) < int(pc, 16), detail)
+                    saw_fill = True
+                    continue
+                require((jump == "ja" and limit == f"${n - 1:#x}")
+                        or (jump == "jae" and (limit == f"${n:#x}" or limit.startswith("%"))),
+                        detail)
+            jumps.append((cmp, jump))
         detail = f"{elf.name} {name} unexpected unsigned branches {jumps}\n{body}"
         if backend == "native" and name == "fn_4":
             # The outer loop compares against its count argument at entry and backedge.
@@ -275,16 +295,13 @@ def check_asm(elf, backend, front, n, certified):
         loads = len(load.findall(body))
         if backend == "native":
             require(loads == expected[name], detail)
-        require(len(jumps) == (0 if certified else loads), detail)
-        for cmp, jump in jumps:
-            if backend == "llvm" and front.key == "lbk":
-                limits = {"ja": n - 1, "jae": n}
-                require(jump in limits and re.match(rf"cmp\w*\s+\${limits[jump]:#x},", cmp), detail)
-            else:
+            for cmp, jump in jumps:
                 require(jump == "jae" and cmp.startswith("cmp"), detail)
+        require(len(jumps) == (0 if certified else loads), detail)
         total += len(jumps)
-    if backend == "llvm" and not certified:
-        require(total == 2, f"{elf.name} expected two bounds branches, got {total}")
+    if backend == "llvm":
+        bounds = 0 if certified else 2
+        require(total == bounds, f"{elf.name} expected {bounds} bounds branches, got {total}")
     return total, compares
 
 

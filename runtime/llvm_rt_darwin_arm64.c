@@ -121,6 +121,7 @@ void rt_global_barrier(void) {
 }
 
 #define LAMBEK_PACKET_MAX 65504
+#define LAMBEK_WORKER_STACK_SIZE (8 * 1024 * 1024)
 
 typedef struct {
     pthread_t thread;
@@ -142,7 +143,15 @@ void *rt_spawn(void (*fn)(void *), const void *packet, uint64_t len) {
     t->fn = fn;
     t->packet_len = len;
     if (packet && len > 0) memcpy(t->packet, packet, (size_t)len);
-    if (pthread_create(&t->thread, NULL, lambek_worker_start, t) != 0) {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        free(t);
+        return NULL;
+    }
+    int err = pthread_attr_setstacksize(&attr, LAMBEK_WORKER_STACK_SIZE);
+    if (err == 0) err = pthread_create(&t->thread, &attr, lambek_worker_start, t);
+    pthread_attr_destroy(&attr);
+    if (err != 0) {
         free(t);
         return NULL;
     }
