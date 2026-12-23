@@ -138,17 +138,17 @@ def check_output(work, commands, target, entry, depth, name, payload, expected):
     return entry
 
 
-def differential(work, commands):
+def differential(work, commands, sim_limit):
     # Independent simulator processes are expensive to start. Bound concurrency
     # and keep all parallel execution of test cases outside timed rounds.
     pool = ThreadPoolExecutor(max_workers=min(10, len(os.sched_getaffinity(0))))
     try:
-        return check_targets(work, commands, pool)
+        return check_targets(work, commands, pool, sim_limit)
     finally:
         pool.shutdown(cancel_futures=True)
 
 
-def check_targets(work, commands, pool):
+def check_targets(work, commands, pool, sim_limit):
     counts = Counter()
     for target in (NATIVE, ARM, LLVM, SIM):
         require(run(work, *commands[target, "smoke"]) == b"", f"{target} smoke output")
@@ -160,7 +160,7 @@ def check_targets(work, commands, pool):
                 require(not out, f"{target} {entry} malformed {length} emitted output")
                 counts[target, "malformed"] += 1
         for n in SIZES:
-            if target == SIM and n > 257:
+            if target == SIM and n > sim_limit:
                 continue
             pack = struct.Struct(f"<{n}Q").pack
             pending = []
@@ -475,7 +475,7 @@ SEQUENTIAL = (NATIVE, LLVM, GPP, CLANG, C, MLTON, POLY)
 PARALLEL = [(t, d) for d in DEPTHS for t in (NATIVE, LLVM)]
 
 
-def benchmark(work, commands, runs):
+def benchmark(work, commands, runs, fast):
     hashes, medians = {}, {}
     samples = Counter()
     model_hash = reference(257, 0)
@@ -483,10 +483,14 @@ def benchmark(work, commands, runs):
         measure(work, commands, SIM, depth, 257, 0, model_hash)
         samples[257] += 1
     for n in (65536, 1_000_000, 10_000_000) if runs else (65536,):
+        if fast and n == 10_000_000:
+            continue
         for p in SCALING if n == 10_000_000 else range(6):
             expected = hashes[n, p] = reference(n, p)
             targets = (GPP, CLANG) if n == 10_000_000 else SEQUENTIAL
             cells = [(t, None) for t in targets] + PARALLEL
+            if fast and n == 1_000_000:
+                cells.remove((POLY, None))
             if n == 65536:
                 cells.extend((ARM, d) for d in (None, *DEPTHS))
             values = {cell: [] for cell in cells}
@@ -642,12 +646,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--thingol", type=Path, help="pre-exported Introsort.thingol")
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--report", type=Path, help="write Markdown instead of printing it")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--report", type=Path, help="write Markdown instead of printing it")
+    output.add_argument("--fast", action="store_true",
+                        help="limit x86-run differential sizes to 16 and skip Poly/ML 1M, 10M and reports")
     parser.add_argument("--skip-bench", action="store_true", help="omit timed 1M and 10M rounds")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
     runs = 0 if args.skip_bench else args.runs
+    if args.fast:
+        print("FAST (x86-run differential n <= 16, skipping Poly/ML 1M and all 10M runs)", flush=True)
     with tempfile.TemporaryDirectory(prefix="isabelle_introsort_") as tmp:
         work = Path(tmp)
         if args.thingol:
@@ -661,8 +670,12 @@ def main():
             profiles[t, "bench_seq"] = profile(work, elf, t)
             commands[t, "bench_seq"] = [elf]
             print(f"PASS  {t} {elf.stat().st_size:,} bytes", flush=True)
-        counts = differential(work, commands)
-        hashes, medians, samples = benchmark(work, commands, runs)
+        counts = differential(work, commands, 16 if args.fast else 257)
+        hashes, medians, samples = benchmark(work, commands, runs, args.fast)
+        if args.fast:
+            print(f"PASS  FAST  {sum(counts.values())} differential checks, "
+                  f"{sum(samples.values())} benchmark outputs")
+            return
         markdown = report(thingol, runs, profiles, counts, hashes, medians, samples)
         if args.report:
             args.report.write_text(markdown)

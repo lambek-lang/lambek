@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and audit the direct Wasm emitter, then run the Solo parity gate."""
 
+import argparse
 import gzip
 import json
 import os
@@ -37,23 +38,35 @@ def checked(*args, data=b""):
     return proc.stdout
 
 
-def build():
-    for target in (MODULES[1], "lambek_wasm", "lambek", "lambek_native", "lambek_extract", "LambekZip.Main"):
-        subprocess.run([*LAKE, "--wfail", "build", target], cwd=ROOT, env=ENV, check=True)
+def build(fast, no_build):
+    tools = ["lambek_wasm", "lambek", "lambek_native"]
+    modules = list(MODULES)
+    if not fast:
+        tools.append("lambek_extract")
+        modules.append("LambekZip.Main")
+    artifacts = [BIN / tool for tool in tools]
+    artifacts += [BIN.parent / "lib/lean" / (m.replace(".", "/") + ".olean") for m in modules]
+    missing = [path for path in artifacts if not path.is_file()]
+    if no_build and missing:
+        sys.exit(f"--no-build requires built artifacts, missing {', '.join(map(str, missing))}")
+    if no_build or (fast and not missing):
+        print("Reusing existing Lake artifacts without checking freshness", flush=True)
+    else:
+        subprocess.run([*LAKE, "--wfail", "build", *modules[1:], *tools], cwd=ROOT, env=ENV, check=True)
     subprocess.run([sys.executable, "tools/check_constructive.py", "--strict", "--modules", *MODULES],
                    cwd=ROOT, env=ENV, check=True)
 
 
 def compile_wasm(src, tmp, *options):
-    out = tmp / (src.stem + ("-no-opt" if options else "") + ".wasm")
+    out = tmp / (src.stem + ("-no-opt" if "--no-opt" in options else "") + ".wasm")
     checked(BIN / "lambek_wasm", *options, "-o", out, src)
     checked("wasm-validate", "--enable-all", out)
     return out
 
 
-def native(src, tmp):
+def native(src, tmp, *options):
     out = tmp / (src.stem + ".native")
-    checked(BIN / "lambek_native", "--arch", "x86_64", "-o", out, src)
+    checked(BIN / "lambek_native", *options, "--arch", "x86_64", "-o", out, src)
     return out
 
 
@@ -156,8 +169,8 @@ def zip_parity(tmp):
     src = tmp / "zip.lirb"
     checked(*LAKE, "env", BIN / "lambek_extract", "--module", "LambekZip.Main",
             "--entry", "LambekZip.Main.runMain", "--emit", "lirb", "--out", src)
-    module = compile_wasm(src, tmp)
-    exe = native(src, tmp)
+    module = compile_wasm(src, tmp, "-j", "4")
+    exe = native(src, tmp, "-j", "4")
 
     def request(mode, param, data):
         packet = struct.pack("<II", mode, param) + data
@@ -185,12 +198,21 @@ def zip_parity(tmp):
 
 
 def main():
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fast", action="store_true",
+                        help="reuse available builds and skip LambekZip parity")
+    parser.add_argument("--no-build", action="store_true",
+                        help="require existing artifacts and skip Lake builds")
+    args = parser.parse_args()
+    if args.fast:
+        print("FAST (LambekZip parity skipped)", flush=True)
+    build(args.fast, args.no_build)
     with tempfile.TemporaryDirectory(prefix="lambek-wasm-") as dirname:
         tmp = Path(dirname)
         fixtures(tmp)
         extra_cases(tmp)
-        zip_parity(tmp)
+        if not args.fast:
+            zip_parity(tmp)
 
 
 if __name__ == "__main__":

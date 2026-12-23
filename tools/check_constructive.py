@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Scan the trusted Lean sources. With --strict, audit compiled modules under the Lake lock."""
+"""Scan the trusted Lean sources. With --strict, audit compiled modules under a
+shared Lake lock so audits can run concurrently while builds retain exclusive access.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEAN = ROOT / "lean"
 LIB = ROOT / ".lake/build/lib/lean"
 TRUSTED = ("LambekSpec", "LambekBackend", "LambekProof")
+IMPORT = re.compile(r"^import\s+([A-Za-z_]\w*(?:\.[A-Za-z_][\w']*)+)", re.M)
 BANS = """sorry admit axiom Lean.ofReduceBool Lean.trustCompiler
 native_decide set_option unsafe partial implemented_by noncomputable""".split()
 TOKEN = re.compile(r"\b(?:" + "|".join(map(re.escape, BANS)) + r")\b")
@@ -103,7 +106,11 @@ def trusted_files(directory, suffix):
                 yield from visit(Path(entry.path))
 
 
-def scan():
+def module_name(path):
+    return ".".join(path.relative_to(LEAN).with_suffix("").parts)
+
+
+def scan(importers=None):
     paths = sorted(trusted_files(LEAN, ".lean"))
     if not paths:
         raise ValueError("no trusted Lean sources found")
@@ -116,8 +123,29 @@ def scan():
         if match:
             line = 1 + clean.count("\n", 0, match.start())
             raise ValueError(f"{path.relative_to(ROOT)}:{line}: banned {match.group()}")
+        if importers is not None:
+            name = module_name(path)
+            for dependency in IMPORT.findall(clean):
+                importers.setdefault(dependency, set()).add(name)
     print(f"Trust scan passed for {len(paths)} sources", flush=True)
-    return {".".join(p.relative_to(LEAN).with_suffix("").parts) for p in paths}
+    return {module_name(p) for p in paths}
+
+
+def changed_modules(base, importers):
+    """Follow changed trusted sources through their direct and indirect importers."""
+    roots = [f"lean/{name}" for name in TRUSTED]
+    changed = set()
+    for args in (["diff", "--name-only", "-z", "--end-of-options", base],
+                 ["ls-files", "--others", "--exclude-standard", "-z"]):
+        paths = subprocess.check_output(["git", *args, "--", *roots], cwd=ROOT, text=True)
+        changed.update(module_name(ROOT / p) for p in paths.split("\0") if p.endswith(".lean"))
+    pending = list(changed)
+    while pending:
+        for name in importers.get(pending.pop(), ()):
+            if name not in changed:
+                changed.add(name)
+                pending.append(name)
+    return changed
 
 
 # Iterate by defining module, including generated names and declarations made
@@ -151,10 +179,13 @@ run_cmd do
   let mut total := 0
   let mut priv := 0
   let mut baseChecked := 0
-  for m in env.header.moduleNames, data in env.header.moduleData do
+  let direct := env.header.imports.foldl (fun (s : NameSet) i => s.insert i.module) {}
+  for idx in [:env.header.moduleNames.size] do
+    let m := env.header.moduleNames[idx]!
     if m.getRoot == `Mathlib then throwError m!"forbidden import {m}"
     unless roots.contains m.getRoot do continue
-    let idx := env.header.moduleNames.idxOf m
+    if %(direct_only)s && !direct.contains m then continue
+    let data := env.header.moduleData[idx]!
     for (ext, entries) in data.entries do
       if replaces.contains ext && !entries.isEmpty then
         logError m!"{m}: replaces compiled code via {ext}"
@@ -201,7 +232,7 @@ def built_modules():
             for p in trusted_files(LIB, ".olean")}
 
 
-def audit(modules):
+def audit(modules, *, direct_only=False):
     built = built_modules()
     selected = set(modules) if modules else built
     if not selected:
@@ -213,9 +244,10 @@ def audit(modules):
         if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_][\w']*)+", name):
             raise ValueError(f"unsupported module name: {name!r}")
         imports.append(f"import {name}")
+    script = AUDIT % {"direct_only": "true" if direct_only else "false"}
     result = subprocess.run(
-        ["flock", "/tmp/lambek-v2-lake.lock", "lake", "env", "lean", "--stdin"],
-        input="\n".join(imports) + "\n" + AUDIT, cwd=ROOT, text=True,
+        ["flock", "-s", "/tmp/lambek-v2-lake.lock", "lake", "env", "lean", "--stdin"],
+        input="\n".join(imports) + "\n" + script, cwd=ROOT, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     loaded = set(re.findall(r"^MODULE (\S+)$", result.stdout, re.M))
     counts = re.findall(r"^AUDITED (\d+) (\d+) (\d+)$", result.stdout, re.M)
@@ -233,18 +265,30 @@ def audit(modules):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--modules", nargs="+", help="restrict strict imports to built module names")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--modules", nargs="+", help="restrict strict imports to built module names")
+    group.add_argument("--changed", nargs="?", const="HEAD", default=None, metavar="BASE",
+                       help="audit trusted modules changed since BASE (default HEAD) and their importers")
     args = parser.parse_args()
     if args.modules and not args.strict:
         parser.error("--modules requires --strict")
+    if args.changed is not None and not args.strict:
+        parser.error("--changed requires --strict")
     try:
-        sources = scan()
-        if args.strict:
+        importers = {} if args.changed is not None else None
+        sources = scan(importers)
+        if args.changed is not None:
+            selected = changed_modules(args.changed, importers) & sources
+            if not selected:
+                print(f"No changed trusted modules relative to {args.changed}")
+                return 0
+            audit(selected, direct_only=True)
+        elif args.strict:
             loaded = audit(args.modules)
             if not args.modules and (unbuilt := sources - loaded):
                 raise ValueError("unbuilt trusted modules (run lake build first): " +
                                  ", ".join(sorted(unbuilt)))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"ERROR: {exc}")
 
 

@@ -255,6 +255,8 @@ def measure_file(args, work, bins, name, cancelled):
         for trial in range(args.runs + 1):
             rng.shuffle(codecs)
             for codec in codecs:
+                if args.skip_slow_baselines and codec == "lean-zip" and level == 9:
+                    continue
                 if cancelled.is_set():
                     return []
                 try:
@@ -315,6 +317,8 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--json", type=Path, help="write all samples, sizes, digests and summaries")
     parser.add_argument("--quick", action="store_true", help="smoke test on xml only")
+    parser.add_argument("--skip-slow-baselines", action="store_true",
+                        help="skip only lean-zip level 9 encoding")
     parser.add_argument("--cpus", help="comma-separated CPU IDs, one independent file worker per CPU")
     args = parser.parse_args()
     if args.runs < (1 if args.quick else 3):
@@ -351,6 +355,8 @@ def main():
                 rows.extend(measure_file(args, work, bins, name, cancelled))
             return rows
 
+        if args.skip_slow_baselines:
+            print("Skipping lean-zip level 9 encoding")
         print("File assignments", shards, flush=True)
         with ThreadPoolExecutor(max_workers=len(cpus)) as pool:
             rows = [r for result in pool.map(run_shard, cpus) for r in result]
@@ -361,6 +367,8 @@ def main():
     if args.json:
         report = dict(cpu=cpu_model, shards=shards, runs=args.runs, python=sys.version,
                       zlib=zlib.ZLIB_RUNTIME_VERSION, binaries=info, rows=rows, totals=totals)
+        if args.skip_slow_baselines:
+            report["skipped"] = ["lean-zip level 9 encoding"]
         args.json.write_text(json.dumps(report, indent=2) + "\n")
 
 

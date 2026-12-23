@@ -8,6 +8,7 @@ to a constructive ForestChaseCert theorem before certified code generation.
 """
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -26,7 +27,8 @@ EXAMPLE = ROOT / "examples/forest_chase"
 LBK = EXAMPLE / "forest_chase.lbk"
 LANG = BIN / "lambek_lang"
 LAMBEK = BIN / "lambek"
-KERNEL = BIN / "lambek-kernel-olean-native"
+NATIVE_KERNEL = BIN / "lambek-kernel-olean-native"
+LLVM_KERNEL = BIN / "lambek-kernel-olean-llvm"
 CERT = "ForestChaseCert"
 BACKENDS = {"native": "lambek_native", "llvm": "clang -O2"}
 GOLDEN = 20912
@@ -89,11 +91,11 @@ def export_forest(work):
     return work / "ForestChase.thingol"
 
 
-def audit(work):
+def audit(work, bundle_kernel):
     prefix = Path(run("lean", "--print-prefix").strip())
     paths = os.pathsep.join(map(str, (work, ROOT / ".lake/build/lib/lean", prefix / "lib/lean")))
-    os.environ.update(LEAN_NUM_THREADS="1", LEAN_PATH=paths)
-    kernel = [KERNEL, "--threads", "8", "--policy", "constructive", "--olean-path", paths]
+    os.environ["LEAN_PATH"] = paths
+    kernel = [NATIVE_KERNEL, "--threads", "8", "--policy", "constructive", "--olean-path", paths]
     for module in ("ForestChaseElab", CERT):
         run("lean", "-DwarningAsError=true", "-R", EXAMPLE,
             "-o", work / f"{module}.olean", EXAMPLE / f"{module}.lean", timeout=900)
@@ -103,10 +105,11 @@ def audit(work):
     bad.write_text("noncomputable def bad (h : Nonempty Nat) : Nat := Classical.choice h\n")
     run("lean", "-R", work, "-o", bad.with_suffix(".olean"), bad)
     run(*kernel, bad.stem, code=1)
-    print(f"PASS  {CERT} under constructive ({result.split()[1]} declarations), "
+    print(f"PASS  {CERT} under constructive with native kernel ({result.split()[1]} declarations), "
           "Classical.choice rejected", flush=True)
-    return ["--kernel-bin", KERNEL, "--cert-policy", "constructive",
-            "--kernel-threads", "8", "--olean-path", paths]
+    print(f"Per-bundle kernel: {bundle_kernel.name}", flush=True)
+    return ["--kernel-bin", bundle_kernel, "--cert-policy", "constructive",
+            "--kernel-threads", "4", "--olean-path", paths]
 
 
 def certificate_root(work, front, bench):
@@ -220,13 +223,18 @@ def reject_tampered(lirt, plan, cert_decl, cert):
     bad_lirt.write_bytes(changed)
     run(LAMBEK, "verify", bad_lirt)
 
-    for label, program, sites in [("bad_arm", lirt, bad_arm), ("bad_path", lirt, bad_path),
-                                  ("bad_lirt", bad_lirt, plan)]:
-        for backend in BACKENDS:
-            out = lirt.with_suffix(f".{label}.{backend}")
-            run(*build_args(program, backend), "--cert-plan", sites, "--cert-decl", cert_decl,
-                *cert, "-o", out, code=1, diagnostic=f"kernel rejected {cert_decl} (exit 1)")
-            require(not out.exists(), f"{backend} left output after rejecting {label}")
+    def reject(label, program, sites, backend):
+        out = lirt.with_suffix(f".{label}.{backend}")
+        run(*build_args(program, backend), "--cert-plan", sites, "--cert-decl", cert_decl,
+            *cert, "-o", out, code=1, diagnostic=f"kernel rejected {cert_decl} (exit 1)")
+        require(not out.exists(), f"{backend} left output after rejecting {label}")
+
+    cases = [("bad_arm", lirt, bad_arm), ("bad_path", lirt, bad_path), ("bad_lirt", bad_lirt, plan)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = [pool.submit(reject, *case, backend) for case in cases for backend in BACKENDS]
+        for check in checks:
+            check.result()
+    for label, _, _ in cases:
         print(f"PASS  {label} kernel rejected {cert_decl} on native and LLVM, no output", flush=True)
 
 
@@ -308,7 +316,7 @@ def check_asm(elf, backend, front, n, certified):
 def build_pair(front, backend, lirt, plan, cert, bench):
     cert_decl = f"{CERT}.{front.stem(bench)}_cert"
     pair, counts, compares = [], [], []
-    for mode in ("baseline", "certified"):
+    for mode in ("baseline", "certified") if cert is not None else ("baseline",):
         certified = mode == "certified"
         elf = lirt.with_suffix(f".{backend}.{mode}")
         args = build_args(lirt, backend)
@@ -327,6 +335,10 @@ def build_pair(front, backend, lirt, plan, cert, bench):
         pair.append(elf)
         counts.append(guards)
         compares.append(cmps)
+    if cert is None:
+        print(f"PASS  {lirt.name} {BACKENDS[backend]} baseline, {counts[0]} bounds branches",
+              flush=True)
+        return pair, counts
     if backend == "native":
         require(compares[0] > compares[1], f"{lirt.name} native cmp count did not drop {compares}")
     print(f"PASS  {lirt.name} {BACKENDS[backend]} both exits, bounds branches "
@@ -357,30 +369,46 @@ def main():
     parser.add_argument("--runs", type=int, default=5, help="timed runs per ELF (default 5)")
     parser.add_argument("--skip-bench", action="store_true", help="skip benchmark builds and timings")
     parser.add_argument("--thingol", type=Path, help="existing ForestChase.thingol export")
+    parser.add_argument("--asm-only", action="store_true",
+                        help="check extraction and baseline IR/assembly without kernel audits or timings")
+    parser.add_argument("--kernel", choices=("native", "llvm"),
+                        help="force the per-bundle kernel (default LLVM if built, otherwise native)")
     opts = parser.parse_args()
     if opts.runs < 1:
         parser.error("--runs must be positive")
+    if opts.asm_only and (opts.kernel or opts.skip_bench):
+        parser.error("--asm-only checks all six baselines and cannot use --kernel or --skip-bench")
+    bundle_kernel = LLVM_KERNEL if opts.kernel == "llvm" or (
+        opts.kernel is None and LLVM_KERNEL.is_file()) else NATIVE_KERNEL
+    if not opts.asm_only and not bundle_kernel.is_file():
+        parser.error(f"missing {bundle_kernel}")
     with tempfile.TemporaryDirectory(prefix="lambek_forest_chase_") as tmp:
         work = Path(tmp).resolve()
-        os.environ["TMPDIR"] = str(work)
-        kernel = audit(work)
+        os.environ.update(TMPDIR=str(work), LEAN_NUM_THREADS="1")
+        if opts.asm_only:
+            print("ASM-ONLY (kernel audits skipped)", flush=True)
+        else:
+            kernel = audit(work, bundle_kernel)
         thingol = opts.thingol.resolve() if opts.thingol else export_forest(work)
         require(thingol.is_file(), f"missing {thingol}, build LambekForest or supply --thingol")
         for bench in (False, True):
-            rows = []
+            jobs = []
             for front in FRONTENDS:
                 lirt, plan = extract(work, front, thingol, bench)
                 if bench and opts.skip_bench:
                     continue
-                cert = kernel + certificate_root(work, front, bench)
-                if not bench and front.key == "lean":
+                cert = None if opts.asm_only else kernel + certificate_root(work, front, bench)
+                if cert is not None and not bench and front.key == "lean":
                     reject_tampered(lirt, plan, f"{CERT}.{front.stem(bench)}_cert", cert)
                 if not bench and front.key == "lbk":
                     check_format(work, lirt)
                 for backend in BACKENDS:
-                    pair, counts = build_pair(front, backend, lirt, plan, cert, bench)
-                    rows.append((front, backend, pair, counts))
-            if bench and rows:
+                    jobs.append((front, backend, lirt, plan, cert, bench))
+            # Share two slots across all backends. LLVM checks both IR and ELF.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                builds = [(job[0], job[1], pool.submit(build_pair, *job)) for job in jobs]
+                rows = [(front, backend, *build.result()) for front, backend, build in builds]
+            if bench and rows and not opts.asm_only:
                 benchmark(rows, opts.runs)
 
 

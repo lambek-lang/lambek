@@ -71,7 +71,7 @@ def check_elf(path, arch):
 
 
 def native(src, arch, exe):
-    run(BIN / "lambek_native", "--arch", arch, src, "-o", exe)
+    run(BIN / "lambek_native", "-j", "4", "--arch", arch, src, "-o", exe)
     check_elf(exe, arch)
     return exe
 
@@ -89,7 +89,7 @@ def llvm(src, arch, exe, linker):
 
 
 def wasm(src, module):
-    run(BIN / "lambek_wasm", "-o", module, src)
+    run(BIN / "lambek_wasm", "-j", "4", "-o", module, src)
     return (*WASMTIME, module)
 
 

@@ -2,6 +2,8 @@
 """SH-3 Solo compiler parity and SH-4 fixed point.
 
 Run --quick for M1 and Zip parity. Run --full to add self-compilation.
+On Linux, --full checks Wasmtime self-compilation for x86-64 and
+--release adds the AArch64 target.
 On Apple Silicon, use only Lake, Lambek and cc; --output-dir DIR keeps
 lambekc and lambekc.lirb. On Linux, --full also checks LLVM and Kernel;
 pass --rpi400 [SSH_HOST] to repeat both target builds on the board.
@@ -130,7 +132,7 @@ def compare(host, cmd, src, arch, ref, out, flags=3):
 
 def wasm_host(work, compiler):
     module = work / "lambekc.wasm"
-    run(BIN / "lambek_wasm", "-o", module, compiler, label="EmitWasm")
+    run(BIN / "lambek_wasm", "-j", "4", "-o", module, compiler, label="EmitWasm")
     run("wasm-validate", "--enable-all", module, label="wasm-validate")
     report(module)
     # Compile once in the private work directory. Serial Cranelift compilation
@@ -242,21 +244,22 @@ def on_board(work, host, compiler, x64, a64, ssh_key=None):
         run(*ssh, f"rm -f {remote}/cc && rmdir {remote}")
 
 
-def full(work, compiler, x64, a64, wasm, app, host, ssh_key=None):
+def full(work, compiler, x64, a64, wasm, app, host, ssh_key=None, *, release=False):
+    # compare checks both the digest and the bytes, establishing the fixed point.
     stage1 = compare("stage0", (x64,), compiler, "x86_64", x64, work / "lambekc1")
-    stage2 = compare("stage1", (stage1,), compiler, "x86_64", x64, work / "lambekc2")
     arm = compare("stage1", (stage1,), compiler, "aarch64", a64, work / "lambekc-a64")
     llvm = llvm_host(work, compiler)
     for arch, ref in zip(ARCHES, (x64, arm)):
         compare("LLVM -O3", (llvm,), compiler, arch, ref, work / "from-llvm")
-        compare("wasmtime", wasm, compiler, arch, ref, work / "from-wasm")
+        if arch == "x86_64" or release:
+            compare("wasmtime", wasm, compiler, arch, ref, work / "from-wasm")
     if host:
-        on_board(work, host, compiler, stage2, arm, ssh_key)
+        on_board(work, host, compiler, stage1, arm, ssh_key)
     kernel = extract("LambekKernel.Main", work / "LambekKernel.lirb")
     for arch in ARCHES:
-        compare("stage2", (stage2,), app, arch, work / f"zip-{arch}", work / "actual")
+        compare("stage1", (stage1,), app, arch, work / f"zip-{arch}", work / "actual")
         ref = native(kernel, arch, work / "kernel")
-        compare("stage2", (stage2,), kernel, arch, ref, work / "actual")
+        compare("stage1", (stage1,), kernel, arch, ref, work / "actual")
 
 
 def darwin(work, full_build, output_dir):
@@ -308,21 +311,24 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--quick", action="store_true", help="run application parity (default)")
     modes.add_argument("--full", action="store_true", help="also run fixed point (and Linux DDC)")
+    modes.add_argument("--release", action="store_true",
+                       help="run --full plus Wasmtime AArch64 self-compilation on Linux")
     parser.add_argument("--output-dir", type=Path, help="keep macOS compiler and LIRB here")
     parser.add_argument("--rpi400", nargs="?", const="rpi400", metavar="SSH_HOST")
     parser.add_argument("--ssh-key", type=Path, default=None, help="optional SSH identity file for --rpi400")
     args = parser.parse_args()
+    full_build = args.full or args.release
     if ON_MAC:
         if platform.machine() != "arm64" or args.rpi400 or args.ssh_key:
             parser.error("macOS self-hosting requires native arm64 and no remote board")
         with tempfile.TemporaryDirectory(prefix="lambek-darwin-") as tmp:
-            return darwin(Path(tmp), args.full, args.output_dir)
+            return darwin(Path(tmp), full_build, args.output_dir)
     if args.output_dir:
         parser.error("--output-dir requires macOS arm64")
-    if args.rpi400 and not args.full:
-        parser.error("--rpi400 requires --full")
+    if args.rpi400 and not full_build:
+        parser.error("--rpi400 requires --full or --release")
     targets = [MODULE, "lambek_extract", "lambek_native", "lambek_wasm", "lambek", "LambekZip.Main"]
-    if args.full:
+    if full_build:
         targets += ["lambek_llvm", "LambekKernel.Main"]
     subprocess.run([*LAKE, *targets], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory(prefix="lambek-sh3-") as tmp:
@@ -334,9 +340,10 @@ def main():
             report(path)
         wasm = wasm_host(work, compiler)
         app = quick(work, x64, a64, wasm)
-        if args.full:
-            full(work, compiler, x64, a64, wasm, app, args.rpi400, args.ssh_key)
-        print("Self-host checks passed", flush=True)
+        if full_build:
+            full(work, compiler, x64, a64, wasm, app, args.rpi400, args.ssh_key, release=args.release)
+        tier = "release" if args.release else "full" if args.full else "quick"
+        print(f"Self-host checks passed ({tier})", flush=True)
 
 
 if __name__ == "__main__":

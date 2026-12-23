@@ -20,7 +20,9 @@ private def usage := String.intercalate "\n" [
   "  build ((--module M | --file F.lean) --entry M.f | --lbk F.lbk [--entry FN] [--check-spec] | --ir F.lirt|F.lirb) -o FILE",
   "        [--backend native|llvm|wasm|seed] [--target x86_64|aarch64|arm64-darwin|armv6|thumbv8m|riscv32|wasm32]",
   "        [--board mps2-an505|qemu-virt-rv32|rp2350] [--uf2]",
-  "        [--opt|--no-opt] [--no-symtab] [--arena] [--dead-arms FILE]",
+  "        [--opt|--no-opt] [--no-symtab] [--arena]",
+  "        [-j N|--jobs N]  (native, wasm, llvm, default 1)",
+  "        [--dead-arms FILE] [--emit-obj]  (native only)",
   "        [--save-lirb FILE] [--lean-path DIR]...",
   "        [--cert-plan FILE --cert-decl NAME [--cert-conc] [--cert-mem-opt]]",
   "        [--cert-facts FILE --cert-facts-decl NAME]",
@@ -30,7 +32,6 @@ private def usage := String.intercalate "\n" [
   "  Certificates cover the selected program after --opt or --no-opt (native, llvm, wasm).",
   "  --cert-conc permits threads and atomics. Facts cover the result of --cert-mem-opt.",
   "  Defaults for certificates are std and 1 thread. --dead-arms is incompatible.",
-  "        [-j N|--jobs N] [--emit-obj]  (native only, default 1)",
   "        [--emit-ll] [--opt-level O2|O3] [--runtime-dir DIR]  (LLVM / arm64-darwin)",
   "  verify F.lirt|F.lirb",
   "  print F.lirt|F.lirb [-o FILE]",
@@ -149,8 +150,9 @@ private inductive Backend where
   | nativeDarwinA64 (jobs : Nat) (symtab : Bool) (dead : Option FilePath)
       (runtimeDir : Option FilePath) (emitObj : Bool)
   | seed (arch : ArchId) (symtab : Bool)
-  | wasm
-  | llvm (arch : LambekEmit.TargetArch) (level : String) (runtimeDir : Option FilePath) (emitLL : Bool)
+  | wasm (jobs : Nat)
+  | llvm (arch : LambekEmit.TargetArch) (jobs : Nat) (level : String)
+      (runtimeDir : Option FilePath) (emitLL : Bool)
 
 private def parseBackend (flags : Flags) : Except String Backend := do
   let backend := (flags.lookup "--backend").getD "native"
@@ -166,8 +168,10 @@ private def parseBackend (flags : Flags) : Except String Backend := do
   let count := flags.lookup "--jobs"
   let dead := (flags.lookup "--dead-arms").map FilePath.mk
   let symtab := (flags.lookup "--no-symtab").isNone
-  if backend != "native" && (count.isSome || dead.isSome || emitObj) then
-    throw "--jobs, --dead-arms and --emit-obj require --backend native"
+  if backend == "seed" && count.isSome then
+    throw "--jobs requires --backend native, wasm or llvm"
+  if backend != "native" && (dead.isSome || emitObj) then
+    throw "--dead-arms and --emit-obj require --backend native"
   if backend != "native" && backend != "seed" && !symtab then
     throw "--no-symtab requires --backend native or --backend seed"
   let jobs ← ParCompile.parseJobs (count.getD "1")
@@ -176,7 +180,7 @@ private def parseBackend (flags : Flags) : Except String Backend := do
   if backend != "llvm" && !(backend == "native" && (target == "arm64-darwin" || target == "aarch64-darwin")) && dir.isSome then
     throw "--runtime-dir requires --backend llvm or --target arm64-darwin"
   match backend, target with
-  | "wasm", "wasm32" => return .wasm
+  | "wasm", "wasm32" => return .wasm jobs
   | "native", "x86_64" => return .native .x86_64 jobs symtab dead none false
   | "native", "aarch64" => return .native .aarch64 jobs symtab dead none false
   | "native", "armv6" => return .native .armv6 jobs symtab dead none false
@@ -194,7 +198,7 @@ private def parseBackend (flags : Flags) : Except String Backend := do
       | "x86_64" => LambekEmit.TargetArch.x86_64
       | "aarch64" => .aarch64
       | _ => .aarch64Darwin
-    return .llvm arch level (dir.map FilePath.mk) emitLL
+    return .llvm arch jobs level (dir.map FilePath.mk) emitLL
   | _, _ => throw s!"unsupported backend/target: {backend}/{target}"
 
 private def runtimeFile (arch : LambekEmit.TargetArch) (dir : Option FilePath) : IO FilePath := do
@@ -425,9 +429,13 @@ private def build (args : List String) : IO Unit := do
     | _ => none
   let source ← match src with
     | .ir path =>
-      -- Certified builds verify below. Ordinary native builds verify in Wave 1.
+      -- Certified builds verify below. ParCompile verifies before optimization or lowering.
+      let verifiesInBackend := match backend with
+        | .seed .. => false
+        | .wasm .. | .llvm .. => opt
+        | _ => true
       if (flags.lookup "--cert-plan").isSome || (flags.lookup "--cert-facts").isSome ||
-          (nativeArch.isSome && save.isNone) then
+          (verifiesInBackend && save.isNone) then
         LambekText.readProgFile path
       else readVerified path
     | _ => src.load
@@ -437,6 +445,8 @@ private def build (args : List String) : IO Unit := do
   let ⟨p, certLive, certFacts, runOpt⟩ ← certifiedPlan flags backend source opt
   -- Save the verified source before backend-specific optimization, so it can be replayed.
   if let some path := save then IO.FS.writeBinFile path (CodecBin.encodeProg source)
+  let optimize := fun (jobs : Nat) =>
+    if runOpt then IO.ofExcept (ParCompile.optimize jobs p certLive) else pure (p, certLive)
   match backend with
   | .native arch jobs symtab deadFile board uf2 =>
     let dead ← match deadFile with
@@ -456,12 +466,12 @@ private def build (args : List String) : IO Unit := do
       | .aarch64 => do emitElf64A64 (← lowerSeedAArch64 p) symtab
       | .thumbv8m | .riscv32 | .armv6 => .error "seed backend supports only x86_64 and aarch64"
     writeExecutable out bytes
-  | .wasm =>
-    let (q, cert) := if runOpt then Passes.fullOptWithPlan p certLive else (p, certLive)
-    let bytes ← IO.ofExcept (emitWasm q cert)
-    IO.FS.writeBinFile out ⟨bytes.toArray⟩
-  | .llvm arch level dir emitLL =>
-    let (q, cert) := if runOpt then Passes.fullOptWithPlan p certLive else (p, certLive)
+  | .wasm jobs =>
+    let (q, cert) ← optimize jobs
+    let bytes ← IO.ofExcept (emitWasmBytes q cert)
+    IO.FS.writeBinFile out bytes
+  | .llvm arch jobs level dir emitLL =>
+    let (q, cert) ← optimize jobs
     buildLLVM q arch level dir emitLL out cert certFacts
 
 private def audit (mod : String) (args : List String) : IO Unit := do

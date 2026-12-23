@@ -5,7 +5,7 @@ import LambekBackend.Native.V5
 import LambekOracles.Elf64A64
 import LambekOracles.MachO64A64
 
-/-! Host-side parallel execution of the native pipeline. Each wave maps over
+/-! Host-side parallel execution of the optimizer and native pipeline. Each wave maps over
 immutable inputs. Only the ordered join can affect the next wave's layout. -/
 namespace LambekOracles.ParCompile
 open LambekSpec LambekBackend
@@ -206,6 +206,11 @@ private def prepare (jobs : Nat) (p : Prog) (runOpt : Bool) (certLive : CertLive
   let (q, certQ) := Passes.fullOptWithPlan p certLive
   let some envQ := Verify.index q | throw "invalid declaration index"
   return (envQ, certQ)
+
+def optimize (jobs : Nat) (p : Prog) (certLive : CertLivePlan := []) :
+    Except String (Prog × CertLivePlan) := do
+  let (env, cert) ← prepare jobs p true certLive
+  return (env.toProg, cert)
 
 private def allocate (arch : ArchId) (env : Verify.Env) (dead : DeadSites)
     (certLive : CertLivePlan) (certified : Bool) (f : Func) :
