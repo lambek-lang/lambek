@@ -217,55 +217,61 @@ def equalRun (r : RoBytes) (p q n : UInt64) : Bool :=
 
 -- Interned parents make component equality sufficient. Reject aliases so
 -- ID equality is also structural equality for declaration and policy checks.
-def uniqueName (r : RoBytes) (s : Sections) (m : LinU32Buf) (id slot fuel : UInt64) :
+def nextPow2 (n cap : UInt64) (fuel : UInt64) : UInt64 :=
+  if fuel = 0 then cap else if cap >= n then cap else nextPow2 n (cap <<< 1) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by exact pred64_lt (by assumption)
+
+def uniqueName (r : RoBytes) (namesOff mask : UInt64) (m : LinU32Buf) (id slot fuel : UInt64) :
     Option LinU32Buf :=
   if fuel = 0 then m.freeThen none else
   let old := m.get slot
   if old == 0 then some (m.set slot id.toUInt32) else
-  let p := s.names + 16 * id
-  let q := s.names + 16 * old.toUInt64
+  let p := namesOff + 16 * id
+  let q := namesOff + 16 * old.toUInt64
   let same := r.readU64LE p == r.readU64LE q && r.readU32LE (p+12) == r.readU32LE (q+12) &&
     (if r.readU32LE p == NameTag.num then r.readU32LE (p+8) == r.readU32LE (q+8)
      else equalRun r (64+(r.readU32LE (p+8)).toUInt64) (64+(r.readU32LE (q+8)).toUInt64)
        (r.readU32LE (p+12)).toUInt64)
-  if same then m.freeThen none else uniqueName r s m id ((slot+1) % (2*s.nn)) (fuel-1)
+  if same then m.freeThen none else uniqueName r namesOff mask m id ((slot+1) &&& mask) (fuel-1)
 termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def namesLoop (r : RoBytes) (s : Sections) (hs : LinU64Vec) (wk m : LinU32Buf)
-    (n : UInt64) : Option (LinU64Vec × LinU32Buf) :=
+def namesLoop (r : RoBytes) (nn nb namesOff mask : UInt64) (verifyUtf8 : Bool)
+    (hs : LinU64Vec) (wk m : LinU32Buf) (n : UInt64) : Option (LinU64Vec × LinU32Buf) :=
   if n = 0 then m.freeThen (some (hs, wk)) else
-  let i := s.nn-n
-  let p := s.names + 16*i
+  let i := nn - n
+  let p := namesOff + 16 * i
   let t := r.readU32LE p
   let parent := r.readU32LE (p+4)
   let a := (r.readU32LE (p+8)).toUInt64
   let b := (r.readU32LE (p+12)).toUInt64
-  let valid := t == NameTag.num || (a+b <= s.nb &&
-    ((t == NameTag.str && utf8 r (64+a) b 0 0 0) ||
+  let valid := t == NameTag.num || (a+b <= nb &&
+    ((t == NameTag.str && (!verifyUtf8 || utf8 r (64+a) b 0 0 0)) ||
      (t == NameTag.numBig && b > 8 && r.getByte (63+a+b) != 0)))
   if parent.toUInt64 >= i || !valid then m.freeThen (hs.freeThen (wk.freeThen none)) else
   let h := mix (hs.get parent.toUInt64) (if t == NameTag.str then hashBytes r (64+a) b
     else if t == NameTag.num then r.readU64LE (p+8) else 17)
-  match uniqueName r s m i ((h ^^^ (h >>> 32)) % (2*s.nn)) (2*s.nn) with
+  match uniqueName r namesOff mask m i ((h ^^^ (h >>> 32)) &&& mask) (mask + 1) with
   | none => hs.freeThen (wk.freeThen none)
   | some m =>
     let wk := if t == NameTag.str then resolve r wk i.toUInt32 parent (64+a) b else wk
-    namesLoop r s (hs.push h) wk m (n-1)
+    namesLoop r nn nb namesOff mask verifyUtf8 (hs.push h) wk m (n-1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def parseNames (r : RoBytes) (s : Sections) : Option (LinU64Vec × LinU32Buf) :=
+def parseNames (r : RoBytes) (s : Sections) (verifyUtf8 : Bool) : Option (LinU64Vec × LinU32Buf) :=
   if r.readU64LE s.names != 0 || r.readU64LE (s.names+8) != 0 then none else
-  match LinU64Vec.alloc (s.nn+s.nl+s.ne) with
+  let cap := nextPow2 (2 * s.nn) 16 40
+  match LinU64Vec.alloc (s.nn + s.nl) with
   | none => none
   | some hs =>
     match LinU32Buf.allocTag 1 44 with
     | none => hs.freeThen none
     | some wk =>
-      match LinU32Buf.allocTag 2 (2*s.nn) with
+      match LinU32Buf.allocTag 2 cap with
       | none => hs.freeThen (wk.freeThen none)
-      | some m => namesLoop r s (hs.push 1723) (wk.fill 0xffffffff) (m.fill 0) (s.nn-1)
+      | some m => namesLoop r s.nn s.nb s.names (cap - 1) verifyUtf8 (hs.push 1723) (wk.fill 0xffffffff) (m.fill 0) (s.nn-1)
 
 -- Name hashes precede level summaries in scratch. The latter use the
 -- same low hash and parameter bit as expression headers.
@@ -298,122 +304,117 @@ def levelsLoop (r : RoBytes) (s : Sections) (hs : LinU64Vec) (n : UInt64) : Opti
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def maxWord (x y : UInt64) := if x < y then y else x
+@[inline] def maxWord (x y : UInt64) := if x < y then y else x
 
-def depth (h : UInt64) := (h >>> 32) &&& 255
+@[inline] def depth (h : UInt64) := (h >>> 32) &&& 255
 
-def pack (hash flags d range : UInt64) : UInt64 :=
+@[inline] def rangeOf (h : UInt64) := h >>> 44
+
+@[inline] def pack (hash flags d range : UInt64) : UInt64 :=
   let d := if d > 255 then 255 else d
   let range := if range > 0xfffff then 0xfffff else range
   (hash &&& (0xffffffff : UInt64)) ||| (d <<< 32) ||| (flags &&& (0x80000000000 : UInt64)) ||| (range <<< 44)
 
-/-- All expression references are checked before reading a child header. -/
-def validNode (s : Sections) (i : UInt64) (t : UInt32) (a b c d e : UInt64) : Bool :=
-  if t == ExprTag.bvar then c == 0 && d == 0 && e == 0
-  else if t == ExprTag.sort then a < s.nl && b == 0 && c == 0 && d == 0 && e == 0
-  else if t == ExprTag.const then a < s.nn && b+c <= s.na && d == 0 && e == 0
-  else if t == ExprTag.app then a < i && b < i && c == 0 && d == 0 && e == 0
-  else if t == ExprTag.lam || t == ExprTag.forallE then
-    a < s.nn && b <= BinderTag.reserved.toUInt64 && c < i && d < i && e == 0
-  else if t == ExprTag.letE then a < s.nn && b < i && c < i && d < i && e <= 1
-  else if t == ExprTag.litNat then a+b <= s.nb
-  else if t == ExprTag.litStr || t == ExprTag.litByteArray then a+b <= s.nb && c == 0 && d == 0 && e == 0
-  else if t == ExprTag.mdata then a < i && b == 0 && c == 0 && d == 0 && e == 0
-  else t == ExprTag.proj && a < s.nn && c < i && d == 0 && e == 0
-
-def literalHash (r : RoBytes) (t : UInt32) (p n lo hi small : UInt64) : Option UInt64 :=
+def literalHash (r : RoBytes) (verifyUtf8 : Bool) (t : UInt32) (p n lo hi small : UInt64) : Option UInt64 :=
   if t == ExprTag.litNat then
     if n > 134217728 || (n != 0 && r.getByte (p+n-1) == 0) then none else
     let x := if n < 8 then lowBytes r p n 0 else r.readU64LE p
     let fits := n <= 8 && x < 0x8000000000000000
     if (if fits then small == 1 && x == (lo ||| (hi <<< 32))
         else small == 0 && lo == 0 && hi == 0) then some x else none
-  else if t == ExprTag.litStr && !utf8 r p n 0 0 0 then none
+  else if t == ExprTag.litStr && verifyUtf8 && !utf8 r p n 0 0 0 then none
   else some (hashBytes r p n)
 
-def constLevels (r : RoBytes) (s : Sections) (hs : LinU64Vec) (p n hash flags : UInt64) :
+def constLevels (r : RoBytes) (nn nl : UInt64) (hs : LinU64Vec) (p n hash flags : UInt64) :
     Option (LinU64Vec × UInt64 × UInt64) :=
   if n = 0 then some (hs,hash,flags) else
   let i := (r.readU32LE p).toUInt64
-  if i >= s.nl then hs.freeThen none else
-  let l := hs.get (s.nn+i)
-  constLevels r s hs (p+4) (n-1) (mix hash (l &&& 0xffffffff)) (flags ||| l)
+  if i >= nl then hs.freeThen none else
+  let l := hs.get (nn+i)
+  constLevels r nn nl hs (p+4) (n-1) (mix hash (l &&& 0xffffffff)) (flags ||| l)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
--- Lean 4.36 hashes applications with both full child words. Other
--- composite constructors mix their child hashes with the new depth.
-def composite (t : UInt32) (x y z rx ry rz name idx : UInt64) : UInt64 × UInt64 :=
-  if t == ExprTag.mdata then (x, rx) else
-  let d := 1 + maxWord (depth x) (maxWord (depth y) (depth z))
-  let a := x &&& 0xffffffff
-  let b := y &&& 0xffffffff
-  let c := z &&& 0xffffffff
-  let hash := if t == ExprTag.app then mix x y
-    else if t == ExprTag.proj then mix d (mix name (mix idx a))
-    else if t == ExprTag.letE then mix d (mix a (mix b c))
-    else mix d (mix a b)
-  let body := if rz == 0 then 0 else rz-1
-  let range := maxWord rx (maxWord ry body)
-  (pack hash (x ||| y ||| z) d range, range)
+-- Absorbing 20-bit saturation: a range >= 0xfffff stays saturated through binders,
+-- so no open expression can ever wrap or become closed, eliminating the 8*ne scratch table.
+@[inline] def bindRange (rz : UInt64) : UInt64 :=
+  if rz == 0 then 0 else if rz == 0xfffff then 0xfffff else rz - 1
 
-/-- Scratch suffix stores pre-saturation ranges. A 64-bit index of all
-ones must not wrap at successor. Even a maximal DAG can bind at most
-2^31 variables, so the high sentinel can never become closed. -/
-def node (r : RoBytes) (s : Sections) (hs : LinU64Vec) (hdrs : LinBuf)
-    (t : UInt32) (a b c d e : UInt64) : Option (LinU64Vec × LinBuf) :=
-  if t == ExprTag.bvar then
-    let i := a ||| (b <<< 32)
-    let range := if b != 0 then 0xffffffffffffffff else i+1
-    some (hs.push range, hdrs.writeU64LE (pack (mix 7 i) 0 0 range))
-  else if t == ExprTag.sort then
-    let l := hs.get (s.nn+a)
-    some (hs.push 0, hdrs.writeU64LE (pack (mix 11 (l &&& 0xffffffff)) l 0 0))
+@[inline] def stepExpr (r : RoBytes) (nn nl nb na auxOff : UInt64) (verifyUtf8 : Bool)
+    (i : UInt64) (hs : LinU64Vec) (hdrs : LinBuf) (w0 w1 w2 : UInt64) :
+    Option (LinU64Vec × LinBuf) :=
+  let t := w0.toUInt32
+  let a := w0 >>> 32
+  let b := w1 &&& 0xffffffff
+  let c := w1 >>> 32
+  let d := w2 &&& 0xffffffff
+  let e := w2 >>> 32
+  if t == ExprTag.app then
+    if a >= i || b >= i || c != 0 || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let x := hdrs.readU64LE (8 * a)
+    let y := hdrs.readU64LE (8 * b)
+    let dep := 1 + maxWord (depth x) (depth y)
+    let rng := maxWord (rangeOf x) (rangeOf y)
+    some (hs, hdrs.writeU64LE (pack (mix x y) (x ||| y) dep rng))
+  else if t == ExprTag.lam || t == ExprTag.forallE then
+    if a >= nn || b > BinderTag.reserved.toUInt64 || c >= i || d >= i || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let x := hdrs.readU64LE (8 * c)
+    let z := hdrs.readU64LE (8 * d)
+    let dep := 1 + maxWord (depth x) (depth z)
+    let h := mix dep (mix (x &&& 0xffffffff) (z &&& 0xffffffff))
+    let rng := maxWord (rangeOf x) (bindRange (rangeOf z))
+    some (hs, hdrs.writeU64LE (pack h (x ||| z) dep rng))
   else if t == ExprTag.const then
-    match constLevels r s hs (s.aux+4*b) c 7 0 with
+    if a >= nn || b + c > na || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    match constLevels r nn nl hs (auxOff + 4 * b) c 7 0 with
     | none => hdrs.freeThen none
-    | some (hs,hash,flags) =>
+    | some (hs, hash, flags) =>
       let h := mix 5 (mix (hs.get a) hash)
-      some (hs.push 0, hdrs.writeU64LE (pack h flags 0 0))
+      some (hs, hdrs.writeU64LE (pack h flags 0 0))
+  else if t == ExprTag.bvar then
+    if c != 0 || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let idx := a ||| (b <<< 32)
+    let rng := if b != 0 || a >= 0xfffff then 0xfffff else a + 1
+    some (hs, hdrs.writeU64LE (pack (mix 7 idx) 0 0 rng))
+  else if t == ExprTag.sort then
+    if a >= nl || b != 0 || c != 0 || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let l := hs.get (nn + a)
+    some (hs, hdrs.writeU64LE (pack (mix 11 (l &&& 0xffffffff)) l 0 0))
+  else if t == ExprTag.letE then
+    if a >= nn || b >= i || c >= i || d >= i || e > 1 then hs.freeThen (hdrs.freeThen none) else
+    let x := hdrs.readU64LE (8 * b)
+    let y := hdrs.readU64LE (8 * c)
+    let z := hdrs.readU64LE (8 * d)
+    let dep := 1 + maxWord (depth x) (maxWord (depth y) (depth z))
+    let h := mix dep (mix (x &&& 0xffffffff) (mix (y &&& 0xffffffff) (z &&& 0xffffffff)))
+    let rng := maxWord (rangeOf x) (maxWord (rangeOf y) (bindRange (rangeOf z)))
+    some (hs, hdrs.writeU64LE (pack h (x ||| y ||| z) dep rng))
+  else if t == ExprTag.proj then
+    if a >= nn || c >= i || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let x := hdrs.readU64LE (8 * c)
+    let dep := 1 + depth x
+    let h := mix dep (mix (hs.get a) (mix b (x &&& 0xffffffff)))
+    some (hs, hdrs.writeU64LE (pack h x dep (rangeOf x)))
+  else if t == ExprTag.mdata then
+    if a >= i || b != 0 || c != 0 || d != 0 || e != 0 then hs.freeThen (hdrs.freeThen none) else
+    let x := hdrs.readU64LE (8 * a)
+    some (hs, hdrs.writeU64LE x)
   else if t == ExprTag.litNat || t == ExprTag.litStr || t == ExprTag.litByteArray then
-    match literalHash r t (64+a) b c d e with
+    if a + b > nb || (t != ExprTag.litNat && (c != 0 || d != 0 || e != 0)) then hs.freeThen (hdrs.freeThen none) else
+    match literalHash r verifyUtf8 t (64 + a) b c d e with
     | none => hs.freeThen (hdrs.freeThen none)
-    | some h => some (hs.push 0, hdrs.writeU64LE (summary (mix 3 h) false))
-  else
-    -- x,y are outside binders. z is under one binder. For a lambda
-    -- or pi the hash takes the body as its second argument.
-    let binder := t == ExprTag.lam || t == ExprTag.forallE
-    let letE := t == ExprTag.letE
-    let app := t == ExprTag.app
-    let proj := t == ExprTag.proj
-    let i := if proj || binder then c else if letE then b else a
-    let j := if app then b else c
-    let base := s.nn+s.nl
-    let x := hdrs.readU64LE (8 * i)
-    let y := if app || letE then hdrs.readU64LE (8 * j) else 0
-    let z := if binder || letE then hdrs.readU64LE (8 * d) else 0
-    let rx := hs.get (base+i)
-    let ry := if app || letE then hs.get (base+j) else 0
-    let rz := if binder || letE then hs.get (base+d) else 0
-    let name := if proj then hs.get a else 0
-    let (h,range) := composite t x (if binder then z else y) z rx ry rz name b
-    some (hs.push range, hdrs.writeU64LE h)
+    | some h => some (hs, hdrs.writeU64LE (summary (mix 3 h) false))
+  else hs.freeThen (hdrs.freeThen none)
 
-def exprsLoop (r : RoBytes) (s : Sections) (hs : LinU64Vec) (hdrs : LinBuf) (n : UInt64) :
-    Option LinBuf :=
+def exprsLoop (r : RoBytes) (nn nl ne nb na auxOff exprsOff : UInt64) (verifyUtf8 : Bool)
+    (hs : LinU64Vec) (hdrs : LinBuf) (n : UInt64) : Option LinBuf :=
   if n = 0 then hs.freeThen (some hdrs) else
-  let i := s.ne-n
-  let p := s.exprs + 24*i
-  let t := r.readU32LE p
-  let a := (r.readU32LE (p+4)).toUInt64
-  let b := (r.readU32LE (p+8)).toUInt64
-  let c := (r.readU32LE (p+12)).toUInt64
-  let d := (r.readU32LE (p+16)).toUInt64
-  let e := (r.readU32LE (p+20)).toUInt64
-  if !validNode s i t a b c d e then hs.freeThen (hdrs.freeThen none) else
-  match node r s hs hdrs t a b c d e with
+  let i := ne - n
+  let p := exprsOff + 24 * i
+  match stepExpr r nn nl nb na auxOff verifyUtf8 i hs hdrs
+      (r.readU64LE p) (r.readU64LE (p + 8)) (r.readU64LE (p + 16)) with
   | none => none
-  | some (hs,hdrs) => exprsLoop r s hs hdrs (n-1)
+  | some (hs, hdrs) => exprsLoop r nn nl ne nb na auxOff exprsOff verifyUtf8 hs hdrs (n - 1)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
@@ -524,7 +525,7 @@ def declsLoop (r : RoBytes) (s : Sections) (hdrs : LinBuf) (seen : LinU32Buf)
 termination_by n.toNat
 decreasing_by exact pred64_lt (by assumption)
 
-def parseBody (r : RoBytes) (s : Sections) (hs : LinU64Vec) :
+def parseBody (r : RoBytes) (s : Sections) (verifyUtf8 : Bool) (hs : LinU64Vec) :
     Option (LinBuf × LinU32Vec) :=
   match levelsLoop r s hs s.nl with
   | none => none
@@ -533,7 +534,7 @@ def parseBody (r : RoBytes) (s : Sections) (hs : LinU64Vec) :
     match LinBuf.alloc (if s.ne == 0 then 1 else 8 * s.ne) with
     | none => hs.freeThen none
     | some hdrs =>
-      match exprsLoop r s hs hdrs s.ne with
+      match exprsLoop r s.nn s.nl s.ne s.nb s.na s.aux s.exprs verifyUtf8 hs hdrs s.ne with
       | none => none
       | some hdrs =>
         match LinU32Buf.allocTag 4 (2*s.nn) with
@@ -543,20 +544,23 @@ def parseBody (r : RoBytes) (s : Sections) (hs : LinU64Vec) :
           | none => hdrs.freeThen (seen.freeThen none)
           | some cs => declsLoop r s hdrs (seen.fill 0) cs s.nd
 
-def parse (src : RoBytes) (verifyDigest : Bool) : Option ParsedKexp :=
+def parse (src : RoBytes) (verifyDigest : Bool) (verifyUtf8 : Bool := true) : Option ParsedKexp :=
   match sections src verifyDigest with
   | none => none
   | some s =>
-    match parseNames src s with
+    match parseNames src s verifyUtf8 with
     | none => none
     | some (hs,wk) =>
-      match parseBody src s hs with
+      match parseBody src s verifyUtf8 hs with
       | none => wk.freeThen none
       | some (hdrs,cs) => some (src,hdrs,cs,wk)
 
 /-- The internal producer omits only the transport digest. All section,
 name, UTF-8, DAG and declaration checks still apply to translated input. -/
-def parseKexpTrusted (src : RoBytes) : Option ParsedKexp := parse src false
+def parseKexpTrusted (src : RoBytes) : Option ParsedKexp := parse src false true
+
+/-- NDJSON already validates strict RFC 3629 UTF-8 on every name and string literal. -/
+def parseKexpFromNdjson (src : RoBytes) : Option ParsedKexp := parse src false false
 
 end KexpParse
 

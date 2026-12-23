@@ -612,7 +612,7 @@ def ioError : EnvCheck.Verdict := ⟨3,0,none⟩
     if o.dump then
       let rc ← dumpKexp buf.toRoBytes
       return ⟨rc, 0, none⟩
-    return EnvCheck.checkTranslated buf o.threads checks
+    return EnvCheck.checkTranslatedNdjson buf o.threads checks
 
 def verifyInput (o : Options) (dirs target : RoBytes) (checks : EnvCheck.Checks) :
     BaseIO EnvCheck.Verdict := do

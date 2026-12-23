@@ -52,7 +52,7 @@ private def skipAnyWs (r : RoBytes) (pos : UInt64) : UInt64 :=
 termination_by (r.len - pos).toNat
 decreasing_by exact sub_lt_of_lt _h
 
-@[noinline] private def expectByte (r : RoBytes) (pos : UInt64) (ch : UInt8) : Option UInt64 :=
+@[inline] private def expectByte (r : RoBytes) (pos : UInt64) (ch : UInt8) : Option UInt64 :=
   let p := skipWs r pos
   if p < r.len && r.getByte p == ch then some (p + 1) else none
 
@@ -104,12 +104,76 @@ private inductive BufRes where
   | ok (pos : UInt64) (buf : LinBuf)
   | err (code : UInt64)
 
+/-- Validate a multi-byte UTF-8 sequence starting at `pos` where `r.getByte pos >= 0x80`.
+Returns sequence length (2, 3, or 4) if valid RFC 3629 UTF-8, or 0 if invalid. -/
+private def utf8SeqLen (r : RoBytes) (pos : UInt64) : UInt64 :=
+  let b0 := r.getByte pos
+  if b0 >= 0xc2 && b0 <= 0xdf then
+    if pos + 2 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      if b1 >= 0x80 && b1 <= 0xbf then 2 else 0
+    else 0
+  else if b0 == 0xe0 then
+    if pos + 3 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      if b1 >= 0xa0 && b1 <= 0xbf && b2 >= 0x80 && b2 <= 0xbf then 3 else 0
+    else 0
+  else if (b0 >= 0xe1 && b0 <= 0xec) || (b0 >= 0xee && b0 <= 0xef) then
+    if pos + 3 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      if b1 >= 0x80 && b1 <= 0xbf && b2 >= 0x80 && b2 <= 0xbf then 3 else 0
+    else 0
+  else if b0 == 0xed then
+    if pos + 3 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      if b1 >= 0x80 && b1 <= 0x9f && b2 >= 0x80 && b2 <= 0xbf then 3 else 0
+    else 0
+  else if b0 == 0xf0 then
+    if pos + 4 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      let b3 := r.getByte (pos + 3)
+      if b1 >= 0x90 && b1 <= 0xbf && b2 >= 0x80 && b2 <= 0xbf && b3 >= 0x80 && b3 <= 0xbf then 4 else 0
+    else 0
+  else if b0 >= 0xf1 && b0 <= 0xf3 then
+    if pos + 4 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      let b3 := r.getByte (pos + 3)
+      if b1 >= 0x80 && b1 <= 0xbf && b2 >= 0x80 && b2 <= 0xbf && b3 >= 0x80 && b3 <= 0xbf then 4 else 0
+    else 0
+  else if b0 == 0xf4 then
+    if pos + 4 <= r.len then
+      let b1 := r.getByte (pos + 1)
+      let b2 := r.getByte (pos + 2)
+      let b3 := r.getByte (pos + 3)
+      if b1 >= 0x80 && b1 <= 0x8f && b2 >= 0x80 && b2 <= 0xbf && b3 >= 0x80 && b3 <= 0xbf then 4 else 0
+    else 0
+  else 0
+
+private def scanPlainAscii (r : RoBytes) (pos : UInt64) : UInt64 :=
+  if _h : pos < r.len then
+    let b := r.getByte pos
+    if b >= 32 && b < 128 && b != 34 && b != 92 then scanPlainAscii r (pos + 1) else pos
+  else pos
+termination_by (r.len - pos).toNat
+decreasing_by exact sub_lt_of_lt _h
+
 private def parseStringLoop (r : RoBytes) (pos : UInt64) (dst : LinBuf) (fuel : UInt64) : BufRes :=
   if fuel = 0 then dst.freeThen (.err errReject) else
   if pos >= r.len then dst.freeThen (.err errReject) else
   let b := r.getByte pos
   if b == 34 then .ok (pos + 1) dst
   else if b < 32 then dst.freeThen (.err errReject)
+  else if b < 128 && b != 92 then
+    let stop := scanPlainAscii r (pos + 1)
+    let span := stop - pos
+    match dst.reserve span with
+    | none => .err errOom
+    | some dst => parseStringLoop r stop (dst.copyFromRo r pos span) (fuel - 1)
   else if b == 92 then
     if pos + 1 >= r.len then dst.freeThen (.err errReject) else
     let esc := r.getByte (pos + 1)
@@ -144,13 +208,15 @@ private def parseStringLoop (r : RoBytes) (pos : UInt64) (dst : LinBuf) (fuel : 
       | none => .err errOom
       | some dst => parseStringLoop r (pos + 2) (dst.push out.toUInt8) (fuel - 1)
   else
-    match dst.reserve 1 with
+    let slen := utf8SeqLen r pos
+    if slen == 0 then dst.freeThen (.err errReject) else
+    match dst.reserve slen with
     | none => .err errOom
-    | some dst => parseStringLoop r (pos + 1) (dst.push b) (fuel - 1)
+    | some dst => parseStringLoop r (pos + slen) (dst.copyFromRo r pos slen) (fuel - 1)
 termination_by fuel.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
-@[noinline] private def parseStringToBuf (r : RoBytes) (pos : UInt64) (dst : LinBuf) : BufRes :=
+private def parseStringToBuf (r : RoBytes) (pos : UInt64) (dst : LinBuf) : BufRes :=
   let p := skipWs r pos
   if p >= r.len || r.getByte p != 34 then dst.freeThen (.err errReject)
   else parseStringLoop r (p + 1) dst (r.len - p)
@@ -163,17 +229,20 @@ private def scanDigits (r : RoBytes) (pos : UInt64) : UInt64 :=
 termination_by (r.len - pos).toNat
 decreasing_by exact sub_lt_of_lt _h
 
-private def parseUInt64Digits (r : RoBytes) (pos stop acc : UInt64) : Option UInt64 :=
-  if _h : pos < stop then
-    let d := (r.getByte pos - 48).toUInt64
-    if acc > (0xffffffffffffffff - d) / 10 then none
-    else parseUInt64Digits r (pos + 1) stop (acc * 10 + d)
-  else some acc
-termination_by (stop - pos).toNat
+private def parseUInt64Fast (r : RoBytes) (pos acc : UInt64) : Option (UInt64 × UInt64) :=
+  if _h : pos < r.len then
+    let b := r.getByte pos
+    if b >= 48 && b <= 57 then
+      let d := (b - 48).toUInt64
+      if acc > 1844674407370955161 || (acc == 1844674407370955161 && d > 5) then none
+      else parseUInt64Fast r (pos + 1) (acc * 10 + d)
+    else some (pos, acc)
+  else some (pos, acc)
+termination_by (r.len - pos).toNat
 decreasing_by exact sub_lt_of_lt _h
 
-/-- Parse a strict RFC 8259 unsigned integer into UInt64. -/
-@[noinline] private def parseUInt64 (r : RoBytes) (pos : UInt64) : Option (UInt64 × UInt64) :=
+/-- Parse a strict RFC 8259 unsigned integer into UInt64 in a single pass. -/
+@[inline] private def parseUInt64 (r : RoBytes) (pos : UInt64) : Option (UInt64 × UInt64) :=
   let p := skipWs r pos
   if p >= r.len then none else
   let b := r.getByte p
@@ -181,13 +250,10 @@ decreasing_by exact sub_lt_of_lt _h
     if p + 1 < r.len && r.getByte (p + 1) >= 48 && r.getByte (p + 1) <= 57 then none
     else some (p + 1, 0)
   else if b >= 49 && b <= 57 then
-    let q := scanDigits r (p + 1)
-    match parseUInt64Digits r p q 0 with
-    | none => none
-    | some v => some (q, v)
+    parseUInt64Fast r (p + 1) (b - 48).toUInt64
   else none
 
-@[noinline] private def parseUInt32 (r : RoBytes) (pos : UInt64) : Option (UInt64 × UInt32) :=
+@[inline] private def parseUInt32 (r : RoBytes) (pos : UInt64) : Option (UInt64 × UInt32) :=
   match parseUInt64 r pos with
   | none => none
   | some (q, v) => if v > 0xffffffff then none else some (q, v.toUInt32)
@@ -205,7 +271,7 @@ private def parseNatRange (r : RoBytes) (pos : UInt64) : Option (UInt64 × UInt6
     some (q, p, q - p)
   else none
 
-@[noinline] private def parseBool (r : RoBytes) (pos : UInt64) : Option (UInt64 × Bool) :=
+@[inline] private def parseBool (r : RoBytes) (pos : UInt64) : Option (UInt64 × Bool) :=
   let p := skipWs r pos
   if p + 4 <= r.len && r.readU32LE p == 0x65757274 then some (p + 4, true)
   else if p + 5 <= r.len && r.readU32LE p == 0x736c6166 && r.getByte (p + 4) == 101 then
@@ -218,6 +284,8 @@ private def skipString (r : RoBytes) (pos : UInt64) (fuel : UInt64) : Option UIn
   let b := r.getByte pos
   if b == 34 then some (pos + 1)
   else if b < 32 then none
+  else if b < 128 && b != 92 then
+    skipString r (scanPlainAscii r (pos + 1)) (fuel - 1)
   else if b == 92 then
     if pos + 1 >= r.len then none else
     let esc := r.getByte (pos + 1)
@@ -237,7 +305,9 @@ private def skipString (r : RoBytes) (pos : UInt64) (fuel : UInt64) : Option UIn
         esc == 102 || esc == 110 || esc == 114 || esc == 116 then
       skipString r (pos + 2) (fuel - 1)
     else none
-  else skipString r (pos + 1) (fuel - 1)
+  else
+    let slen := utf8SeqLen r pos
+    if slen == 0 then none else skipString r (pos + slen) (fuel - 1)
 termination_by fuel.toNat
 decreasing_by all_goals exact pred64_lt (by assumption)
 
@@ -338,7 +408,7 @@ structure Tables where
   aux : LinU32Vec
   names : LinU32Vec
   levels : LinU32Vec
-  exprs : LinU32Vec
+  exprs : LinBuf
   decls : LinU32Vec
 
 structure Maps where
@@ -355,7 +425,7 @@ structure State where
   quotNameId : UInt32
   formatVer : UInt32
 
-@[noinline] private def joinTables (bs : LinBuf) (a ns ls es ds : LinU32Vec) : Tables :=
+@[noinline] private def joinTables (bs : LinBuf) (a ns ls : LinU32Vec) (es : LinBuf) (ds : LinU32Vec) : Tables :=
   ⟨bs, a, ns, ls, es, ds⟩
 
 @[noinline] private def joinMaps (nm lm em : LinU32Vec) (sc : LinBuf) (t : LinU32Vec) : Maps :=
@@ -496,6 +566,49 @@ private def scratchEq (sc : LinBuf) (a b len : UInt64) : LinBuf × Bool :=
   if len <= 8 then (sc, true) else
   let (sc, w) := bufLow sc 8 (len - 8) 0
   (sc, w == b)
+
+/-- Zero-State plain ASCII JSON key scanner (<= 16 bytes, no escapes).
+Returns nextPos == 0 on escapes/non-ASCII/len > 16 so caller falls back to scratch. -/
+private def scanKeyLoop (r : RoBytes) (pos len lo hi : UInt64) (fuel : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt64 :=
+  if fuel = 0 then (0, 0, 0, 0) else
+  if pos >= r.len then (0, 0, 0, 0) else
+  let b := r.getByte pos
+  if b == 34 then (pos + 1, lo, hi, len)
+  else if b < 32 || b >= 128 || b == 92 || len >= 16 then (0, 0, 0, 0)
+  else if len < 8 then
+    scanKeyLoop r (pos + 1) (len + 1) (lo ||| (b.toUInt64 <<< (len * 8))) hi (fuel - 1)
+  else
+    scanKeyLoop r (pos + 1) (len + 1) lo (hi ||| (b.toUInt64 <<< ((len - 8) * 8))) (fuel - 1)
+termination_by fuel.toNat
+decreasing_by all_goals exact pred64_lt (by assumption)
+
+@[inline] private def scanKey (r : RoBytes) (pos : UInt64) : UInt64 × UInt64 × UInt64 × UInt64 :=
+  let p := skipWs r pos
+  if p < r.len && r.getByte p == 34 then scanKeyLoop r (p + 1) 0 0 0 17 else (0, 0, 0, 0)
+
+@[noinline] private def parseKeyFallback (r : RoBytes) (pos : UInt64) (s : State) :
+    StepRes × UInt64 × UInt64 × UInt64 :=
+  match parseScratchStr r pos s with
+  | .err c => (.err c, 0, 0, 0)
+  | .ok p s =>
+    let ⟨tab, ⟨nm, lm, em, sc, t⟩, qm, qid, fv⟩ := s
+    let len := sc.len
+    if len > 16 then
+      (.ok p (joinState tab (joinMaps nm lm em sc t) qm qid fv), 0, 0, len)
+    else
+      let (sc, lo) := if len >= 8 then (sc, sc.readU64LE 0) else bufLow sc 0 len 0
+      let (sc, hi) := if len > 8 then bufLow sc 8 (len - 8) 0 else (sc, 0)
+      (.ok p (joinState tab (joinMaps nm lm em sc t) qm qid fv), lo, hi, len)
+
+@[inline] private def readKey16 (r : RoBytes) (pos : UInt64) (s : State) :
+    StepRes × UInt64 × UInt64 × UInt64 :=
+  let (next, lo, hi, len) := scanKey r pos
+  if next != 0 then (.ok next s, lo, hi, len)
+  else parseKeyFallback r pos s
+
+@[inline] private def keyEq (lo hi len a b n : UInt64) : Bool :=
+  len == n && lo == a && hi == b
 
 @[noinline] private def checkScratch (s : State) (a b len : UInt64) : State × Bool :=
   let ⟨tab, ⟨nm, lm, em, sc, t⟩, qm, qid, fv⟩ := s
@@ -742,14 +855,20 @@ private def four (v : LinU32Vec) (a b c d : UInt32) : LinU32Vec :=
         some (joinState (joinTables bs aux ns (four ls tag a b 0) es ds)
           (joinMaps nm lm em sc t) qm qid fv)
 
+@[inline] private def pack2 (a b : UInt32) : UInt64 :=
+  a.toUInt64 ||| (b.toUInt64 <<< 32)
+
+@[inline] private def writeExpr6 (es : LinBuf) (t a b c d e : UInt32) : LinBuf :=
+  ((es.writeU64LE (pack2 t a)).writeU64LE (pack2 b c)).writeU64LE (pack2 d e)
+
 @[noinline] private def emitExpr (s : State) (extId : UInt64) (t a b c d e : UInt32) (maxId : UInt64) : Option State :=
   let ⟨⟨bs, aux, ns, ls, es, ds⟩, ⟨nm, lm, em, sc, tmp⟩, qm, qid, fv⟩ := s
-  let id := es.len / 6
+  let id := es.len / 24
   if id >= LOCAL_BIT.toUInt64 then
     bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen (ds.freeThen
       (nm.freeThen (lm.freeThen (em.freeThen (sc.freeThen (tmp.freeThen none))))))))))
   else
-    match es.reserve 6 with
+    match es.reserve 24 with
     | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (ds.freeThen
         (nm.freeThen (lm.freeThen (em.freeThen (sc.freeThen (tmp.freeThen none)))))))))
     | some es =>
@@ -757,7 +876,7 @@ private def four (v : LinU32Vec) (a b c d : UInt32) : LinU32Vec :=
       | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen (ds.freeThen
           (nm.freeThen (lm.freeThen (sc.freeThen (tmp.freeThen none)))))))))
       | some (em, _) =>
-        let es := ((four es t a b c).push d).push e
+        let es := writeExpr6 es t a b c d e
         some (joinState (joinTables bs aux ns ls es ds)
           (joinMaps nm lm em sc tmp) qm qid fv)
 
@@ -862,28 +981,24 @@ termination_by fuel.toNat
 decreasing_by exact pred64_lt (by assumption)
 
 private def parseBinderInfo (r : RoBytes) (pos : UInt64) (s : State) : WordRes :=
-  match parseScratchStr r pos s with
-  | .err c => .err c
-  | .ok p s =>
-    let (s, isDef) := checkScratch s 0x746c7561666564 0 7 -- "default"
-    if isDef then .ok p s BinderTag.explicit else
-    let (s, isImp) := checkScratch s 0x746963696c706d69 0 8 -- "implicit"
-    if isImp then .ok p s BinderTag.implicit else
-    let (s, isStr) := checkScratch s 0x6d49746369727473 0x746963696c70 14 -- "strictImplicit"
-    if isStr then .ok p s BinderTag.strictImplicit else
-    let (s, isInst) := checkScratch s 0x6c706d4974736e69 0x74696369 12 -- "instImplicit"
-    if isInst then .ok p s BinderTag.instImplicit else
-    s.freeThen (.err errReject)
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => .err c
+  | (.ok p s, lo, hi, len) =>
+    if keyEq lo hi len 0x746c7561666564 0 7 then .ok p s BinderTag.explicit -- "default"
+    else if keyEq lo hi len 0x746963696c706d69 0 8 then .ok p s BinderTag.implicit -- "implicit"
+    else if keyEq lo hi len 0x6d49746369727473 0x746963696c70 14 then .ok p s BinderTag.strictImplicit -- "strictImplicit"
+    else if keyEq lo hi len 0x6c706d4974736e69 0x74696369 12 then .ok p s BinderTag.instImplicit -- "instImplicit"
+    else s.freeThen (.err errReject)
 
 private def parseNameStrObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen pre off len : UInt32) (fuel : UInt64) :
     StepRes × UInt32 × UInt32 × UInt32 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0)
-  | .ok p s =>
-    let (s, isPre) := checkScratch s 0x657270 0 3 -- "pre"
-    let (s, isStr) := checkScratch s 0x727473 0 3 -- "str"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isPre := keyEq lo hi klen 0x657270 0 3 -- "pre"
+    let isStr := keyEq lo hi klen 0x727473 0 3 -- "str"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0)
     | some p =>
@@ -932,11 +1047,11 @@ private def parseNameNumObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen pre : UInt32) (nStart nLen : UInt64) (fuel : UInt64) :
     StepRes × UInt32 × UInt64 × UInt64 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0)
-  | .ok p s =>
-    let (s, isPre) := checkScratch s 0x657270 0 3 -- "pre"
-    let (s, isI) := checkScratch s 0x69 0 1 -- "i"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isPre := keyEq lo hi klen 0x657270 0 3 -- "pre"
+    let isI := keyEq lo hi klen 0x69 0 1 -- "i"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0)
     | some p =>
@@ -971,11 +1086,11 @@ decreasing_by all_goals exact pred64_lt (by assumption)
 private def parseConstObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen name off len : UInt32) (fuel : UInt64) : StepRes × UInt32 × UInt32 × UInt32 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0)
-  | .ok p s =>
-    let (s, isName) := checkScratch s 0x656d616e 0 4 -- "name"
-    let (s, isUs) := checkScratch s 0x7375 0 2 -- "us"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isName := keyEq lo hi klen 0x656d616e 0 4 -- "name"
+    let isUs := keyEq lo hi klen 0x7375 0 2 -- "us"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0)
     | some p =>
@@ -1010,11 +1125,11 @@ decreasing_by all_goals exact pred64_lt (by assumption)
 private def parseAppObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen fn arg : UInt32) (fuel : UInt64) : PairRes :=
   if fuel = 0 then s.freeThen (.err errReject) else
-  match parseScratchStr r pos s with
-  | .err c => .err c
-  | .ok p s =>
-    let (s, isFn) := checkScratch s 0x6e66 0 2 -- "fn"
-    let (s, isArg) := checkScratch s 0x677261 0 3 -- "arg"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => .err c
+  | (.ok p s, lo, hi, klen) =>
+    let isFn := keyEq lo hi klen 0x6e66 0 2 -- "fn"
+    let isArg := keyEq lo hi klen 0x677261 0 3 -- "arg"
     match expectByte r p 58 with
     | none => s.freeThen (.err errReject)
     | some p =>
@@ -1048,13 +1163,13 @@ private def parseBinderObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen name bi ty body : UInt32) (fuel : UInt64) :
     StepRes × UInt32 × UInt32 × UInt32 × UInt32 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0, 0)
-  | .ok p s =>
-    let (s, isName) := checkScratch s 0x656d616e 0 4 -- "name"
-    let (s, isBi) := checkScratch s 0x6e497265646e6962 0x6f66 10 -- "binderInfo"
-    let (s, isTy) := checkScratch s 0x65707974 0 4 -- "type"
-    let (s, isBody) := checkScratch s 0x79646f62 0 4 -- "body"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isName := keyEq lo hi klen 0x656d616e 0 4 -- "name"
+    let isBi := keyEq lo hi klen 0x6e497265646e6962 0x6f66 10 -- "binderInfo"
+    let isTy := keyEq lo hi klen 0x65707974 0 4 -- "type"
+    let isBody := keyEq lo hi klen 0x79646f62 0 4 -- "body"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0, 0)
     | some p =>
@@ -1087,14 +1202,14 @@ private def parseLetObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen name ty val body nd : UInt32) (fuel : UInt64) :
     StepRes × UInt32 × UInt32 × UInt32 × UInt32 × UInt32 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0, 0, 0)
-  | .ok p s =>
-    let (s, isName) := checkScratch s 0x656d616e 0 4 -- "name"
-    let (s, isTy) := checkScratch s 0x65707974 0 4 -- "type"
-    let (s, isVal) := checkScratch s 0x65756c6176 0 5 -- "value"
-    let (s, isBody) := checkScratch s 0x79646f62 0 4 -- "body"
-    let (s, isNd) := checkScratch s 0x7065646e6f6e 0 6 -- "nondep"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isName := keyEq lo hi klen 0x656d616e 0 4 -- "name"
+    let isTy := keyEq lo hi klen 0x65707974 0 4 -- "type"
+    let isVal := keyEq lo hi klen 0x65756c6176 0 5 -- "value"
+    let isBody := keyEq lo hi klen 0x79646f62 0 4 -- "body"
+    let isNd := keyEq lo hi klen 0x7065646e6f6e 0 6 -- "nondep"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0, 0, 0)
     | some p =>
@@ -1132,12 +1247,12 @@ decreasing_by exact pred64_lt (by assumption)
 private def parseProjObj (r : RoBytes) (pos : UInt64) (s : State)
     (seen name idx obj : UInt32) (fuel : UInt64) : StepRes × UInt32 × UInt32 × UInt32 :=
   if fuel = 0 then (s.freeThen (.err errReject), 0, 0, 0) else
-  match parseScratchStr r pos s with
-  | .err c => (.err c, 0, 0, 0)
-  | .ok p s =>
-    let (s, isTn) := checkScratch s 0x656d614e65707974 0 8 -- "typeName"
-    let (s, isIdx) := checkScratch s 0x786469 0 3 -- "idx"
-    let (s, isSt) := checkScratch s 0x746375727473 0 6 -- "struct"
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, 0, 0, 0)
+  | (.ok p s, lo, hi, klen) =>
+    let isTn := keyEq lo hi klen 0x656d614e65707974 0 8 -- "typeName"
+    let isIdx := keyEq lo hi klen 0x786469 0 3 -- "idx"
+    let isSt := keyEq lo hi klen 0x746375727473 0 6 -- "struct"
     match expectByte r p 58 with
     | none => (s.freeThen (.err errReject), 0, 0, 0)
     | some p =>
@@ -2180,102 +2295,100 @@ private def parseLevelPair (r : RoBytes) (pos : UInt64) (s : State) : PairRes :=
           | none => s.freeThen (.err errReject)
           | some p => .ok p s a b
 
-@[noinline] private def parseNodeField (r : RoBytes) (pos : UInt64) (s : State) (acc : LineAcc) :
-    StepRes × LineAcc :=
-  match parseScratchStr r pos s with
-  | .err c => (.err c, acc)
-  | .ok p s =>
-    let (s, kIn) := checkScratch s 0x6e69 0 2 -- "in"
-    let (s, kIl) := checkScratch s 0x6c69 0 2 -- "il"
-    let (s, kIe) := checkScratch s 0x6569 0 2 -- "ie"
-    let (s, kStr) := checkScratch s 0x727473 0 3 -- "str"
-    let (s, kNum) := checkScratch s 0x6d756e 0 3 -- "num"
-    let (s, kSucc) := checkScratch s 0x63637573 0 4 -- "succ"
-    let (s, kMax) := checkScratch s 0x78616d 0 3 -- "max"
-    let (s, kImax) := checkScratch s 0x78616d69 0 4 -- "imax"
-    let (s, kParam) := checkScratch s 0x6d61726170 0 5 -- "param"
-    let (s, kBvar) := checkScratch s 0x72617662 0 4 -- "bvar"
-    let (s, kSort) := checkScratch s 0x74726f73 0 4 -- "sort"
-    let (s, kConst) := checkScratch s 0x74736e6f63 0 5 -- "const"
-    let (s, kApp) := checkScratch s 0x707061 0 3 -- "app"
-    let (s, kLam) := checkScratch s 0x6d616c 0 3 -- "lam"
-    let (s, kForall) := checkScratch s 0x456c6c61726f66 0 7 -- "forallE"
-    let (s, kLet) := checkScratch s 0x4574656c 0 4 -- "letE"
-    let (s, kProj) := checkScratch s 0x6a6f7270 0 4 -- "proj"
-    let (s, kNatVal) := checkScratch s 0x6c615674616e 0 6 -- "natVal"
-    let (s, kStrVal) := checkScratch s 0x6c6156727473 0 6 -- "strVal"
-    let (s, kBaVal) := checkScratch s 0x6172724165747962 0x6c615679 12 -- "byteArrayVal"
-    match expectByte r p 58 with
-    | none => (s.freeThen (.err errReject), acc)
-    | some p =>
-      if kIn || kIl || kIe then
-        if acc.idKind != 0 then (s.freeThen (.err errReject), acc) else
-        match parseUInt64 r p with
-        | none => (s.freeThen (.err errReject), acc)
-        | some (p, ext) =>
-          let ik : UInt32 := if kIn then 1 else if kIl then 2 else 3
-          (.ok p s, {acc with idKind := ik, extId := ext})
-      else if acc.payKind != 0 then (s.freeThen (.err errReject), acc)
-      else if kStr then
-        match expectByte r p 123 with
-        | none => (s.freeThen (.err errReject), acc)
-        | some p =>
-          let (res, pre, off, len) := parseNameStrObj r p s 0 0 0 0 (r.len - p)
-          (res, {acc with payKind := 1, a := pre, b := off, c := len})
-      else if kNum then
-        match expectByte r p 123 with
-        | none => (s.freeThen (.err errReject), acc)
-        | some p =>
-          let (res, pre, st, ln) := parseNameNumObj r p s 0 0 0 0 (r.len - p)
-          (res, {acc with payKind := 2, a := pre, u0 := st, u1 := ln})
-      else if kSucc then
-        match parseLevelId r p s with
-        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 3, a := a})
-      else if kMax || kImax then
-        match parseLevelPair r p s with
-        | .err c => (.err c, acc)
-        | .ok p s a b => (.ok p s, {acc with payKind := if kMax then 4 else 5, a := a, b := b})
-      else if kParam then
-        match parseNonAnonNameId r p s with
-        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 6, a := a})
-      else if kBvar then
-        match parseUInt64 r p with
-        | none => (s.freeThen (.err errReject), acc)
-        | some (p, v) => (.ok p s, {acc with payKind := 7, u0 := v})
-      else if kSort then
-        match parseLevelId r p s with
-        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 8, a := a})
-      else if kConst then
-        match expectByte r p 123 with
-        | none => (s.freeThen (.err errReject), acc)
-        | some p =>
-          let (res, name, off, len) := parseConstObj r p s 0 0 0 0 (r.len - p)
-          (res, {acc with payKind := 9, a := name, b := off, c := len})
-      else if kApp then
+private def parseNodeFieldKeyed (r : RoBytes) (p : UInt64) (lo hi klen : UInt64)
+    (s : State) (acc : LineAcc) : StepRes × LineAcc :=
+  match expectByte r p 58 with
+  | none => (s.freeThen (.err errReject), acc)
+  | some p =>
+    if klen == 2 then
+      if acc.idKind != 0 then (s.freeThen (.err errReject), acc) else
+      let ik : UInt32 :=
+        if lo == 0x6569 then 3 -- "ie"
+        else if lo == 0x6e69 then 1 -- "in"
+        else if lo == 0x6c69 then 2 -- "il"
+        else 0
+      if ik == 0 then (s.freeThen (.err errReject), acc) else
+      match parseUInt64 r p with
+      | none => (s.freeThen (.err errReject), acc)
+      | some (p, ext) => (.ok p s, {acc with idKind := ik, extId := ext})
+    else if acc.payKind != 0 then (s.freeThen (.err errReject), acc)
+    else if klen == 3 then
+      if lo == 0x707061 then -- "app"
         match expectByte r p 123 with
         | none => (s.freeThen (.err errReject), acc)
         | some p =>
           match parseAppObj r p s 0 0 0 (r.len - p) with
           | .err c => (.err c, acc) | .ok p s fn arg => (.ok p s, {acc with payKind := 10, a := fn, b := arg})
-      else if kLam || kForall then
+      else if lo == 0x6d616c then -- "lam"
         match expectByte r p 123 with
         | none => (s.freeThen (.err errReject), acc)
         | some p =>
           let (res, name, bi, ty, body) := parseBinderObj r p s 0 0 0 0 0 (r.len - p)
-          (res, {acc with payKind := if kLam then 11 else 12, a := name, b := bi, c := ty, d := body})
-      else if kLet then
+          (res, {acc with payKind := 11, a := name, b := bi, c := ty, d := body})
+      else if lo == 0x727473 then -- "str"
         match expectByte r p 123 with
         | none => (s.freeThen (.err errReject), acc)
         | some p =>
-          let (res, name, ty, val, body, nd) := parseLetObj r p s 0 0 0 0 0 0 (r.len - p)
-          (res, {acc with payKind := 13, a := name, b := ty, c := val, d := body, e := nd})
-      else if kProj then
+          let (res, pre, off, len) := parseNameStrObj r p s 0 0 0 0 (r.len - p)
+          (res, {acc with payKind := 1, a := pre, b := off, c := len})
+      else if lo == 0x6d756e then -- "num"
+        match expectByte r p 123 with
+        | none => (s.freeThen (.err errReject), acc)
+        | some p =>
+          let (res, pre, st, ln) := parseNameNumObj r p s 0 0 0 0 (r.len - p)
+          (res, {acc with payKind := 2, a := pre, u0 := st, u1 := ln})
+      else if lo == 0x78616d then -- "max"
+        match parseLevelPair r p s with
+        | .err c => (.err c, acc)
+        | .ok p s a b => (.ok p s, {acc with payKind := 4, a := a, b := b})
+      else (s.freeThen (.err errReject), acc)
+    else if klen == 4 then
+      if lo == 0x72617662 then -- "bvar"
+        match parseUInt64 r p with
+        | none => (s.freeThen (.err errReject), acc)
+        | some (p, v) => (.ok p s, {acc with payKind := 7, u0 := v})
+      else if lo == 0x6a6f7270 then -- "proj"
         match expectByte r p 123 with
         | none => (s.freeThen (.err errReject), acc)
         | some p =>
           let (res, name, idx, obj) := parseProjObj r p s 0 0 0 0 (r.len - p)
           (res, {acc with payKind := 14, a := name, b := idx, c := obj})
-      else if kNatVal then
+      else if lo == 0x4574656c then -- "letE"
+        match expectByte r p 123 with
+        | none => (s.freeThen (.err errReject), acc)
+        | some p =>
+          let (res, name, ty, val, body, nd) := parseLetObj r p s 0 0 0 0 0 0 (r.len - p)
+          (res, {acc with payKind := 13, a := name, b := ty, c := val, d := body, e := nd})
+      else if lo == 0x74726f73 then -- "sort"
+        match parseLevelId r p s with
+        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 8, a := a})
+      else if lo == 0x63637573 then -- "succ"
+        match parseLevelId r p s with
+        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 3, a := a})
+      else if lo == 0x78616d69 then -- "imax"
+        match parseLevelPair r p s with
+        | .err c => (.err c, acc)
+        | .ok p s a b => (.ok p s, {acc with payKind := 5, a := a, b := b})
+      else (s.freeThen (.err errReject), acc)
+    else if klen == 5 then
+      if lo == 0x74736e6f63 then -- "const"
+        match expectByte r p 123 with
+        | none => (s.freeThen (.err errReject), acc)
+        | some p =>
+          let (res, name, off, len) := parseConstObj r p s 0 0 0 0 (r.len - p)
+          (res, {acc with payKind := 9, a := name, b := off, c := len})
+      else if lo == 0x6d61726170 then -- "param"
+        match parseNonAnonNameId r p s with
+        | .err c => (.err c, acc) | .ok p s a => (.ok p s, {acc with payKind := 6, a := a})
+      else (s.freeThen (.err errReject), acc)
+    else if klen == 7 && lo == 0x456c6c61726f66 then -- "forallE"
+      match expectByte r p 123 with
+      | none => (s.freeThen (.err errReject), acc)
+      | some p =>
+        let (res, name, bi, ty, body) := parseBinderObj r p s 0 0 0 0 0 (r.len - p)
+        (res, {acc with payKind := 12, a := name, b := bi, c := ty, d := body})
+    else if klen == 6 then
+      if lo == 0x6c615674616e then -- "natVal"
         match parseScratchStr r p s with
         | .err c => (.err c, acc)
         | .ok p s =>
@@ -2286,7 +2399,7 @@ private def parseLevelPair (r : RoBytes) (pos : UInt64) (s : State) : PairRes :=
             let lo := if fits63 == 1 then lo else 0
             let hi := if fits63 == 1 then hi else 0
             (.ok p s, {acc with payKind := 15, a := off, b := len, c := lo, d := hi, e := fits63})
-      else if kStrVal then
+      else if lo == 0x6c6156727473 then -- "strVal"
         let ⟨⟨bs, aux, ns, ls, es, ds⟩, maps, qm, qid, fv⟩ := s
         let start := bs.len
         match parseStringToBuf r p bs with
@@ -2300,33 +2413,37 @@ private def parseLevelPair (r : RoBytes) (pos : UInt64) (s : State) : PairRes :=
           else
             let s := joinState (joinTables bs aux ns ls es ds) maps qm qid fv
             (.ok p s, {acc with payKind := 16, a := start.toUInt32, b := n.toUInt32})
-      else if kBaVal then
-        match parseScratchStr r p s with
-        | .err c => (.err c, acc)
-        | .ok p s =>
-          match hexScratchToBytes s with
-          | none => (.err errReject, acc)
-          | some (s, off, len) => (.ok p s, {acc with payKind := 17, a := off, b := len})
       else (s.freeThen (.err errReject), acc)
+    else if keyEq lo hi klen 0x6172724165747962 0x6c615679 12 then -- "byteArrayVal"
+      match parseScratchStr r p s with
+      | .err c => (.err c, acc)
+      | .ok p s =>
+        match hexScratchToBytes s with
+        | none => (.err errReject, acc)
+        | some (s, off, len) => (.ok p s, {acc with payKind := 17, a := off, b := len})
+    else (s.freeThen (.err errReject), acc)
 
-@[noinline] private def parseLineObj (r : RoBytes) (pos : UInt64) (s : State) : StepRes :=
+private def parseNodeField (r : RoBytes) (pos : UInt64) (s : State) (acc : LineAcc) :
+    StepRes × LineAcc :=
+  match readKey16 r pos s with
+  | (.err c, _, _, _) => (.err c, acc)
+  | (.ok p s, lo, hi, klen) => parseNodeFieldKeyed r p lo hi klen s acc
+
+private def parseLineObj (r : RoBytes) (pos : UInt64) (s : State) : StepRes :=
   match expectByte r pos 123 with
   | none => s.freeThen (.err errReject)
   | some p =>
-    -- Peek first key to dispatch single-key records (meta, axiom, def, thm, opaque, quot, inductive)
-    -- vs two-key node records (in/il/ie + payload in either order).
-    let p0 := skipWs r p
-    match parseScratchStr r p0 s with
-    | .err c => .err c
-    | .ok pAfterKey s =>
-      let (s, kMeta) := checkScratch s 0x6174656d 0 4 -- "meta"
-      let (s, kAx) := checkScratch s 0x6d6f697861 0 5 -- "axiom"
-      let (s, kDef) := checkScratch s 0x666564 0 3 -- "def"
-      let (s, kThm) := checkScratch s 0x6d6874 0 3 -- "thm"
-      let (s, kOp) := checkScratch s 0x65757161706f 0 6 -- "opaque"
-      let (s, kQuot) := checkScratch s 0x746f7571 0 4 -- "quot"
-      let (s, kInd) := checkScratch s 0x7669746375646e69 0x65 9 -- "inductive"
+    match readKey16 r p s with
+    | (.err c, _, _, _) => .err c
+    | (.ok pAfterKey s, lo, hi, klen) =>
       let (s, fv) := getFormatVer s
+      let kMeta := keyEq lo hi klen 0x6174656d 0 4 -- "meta"
+      let kAx := keyEq lo hi klen 0x6d6f697861 0 5 -- "axiom"
+      let kDef := keyEq lo hi klen 0x666564 0 3 -- "def"
+      let kThm := keyEq lo hi klen 0x6d6874 0 3 -- "thm"
+      let kOp := keyEq lo hi klen 0x65757161706f 0 6 -- "opaque"
+      let kQuot := keyEq lo hi klen 0x746f7571 0 4 -- "quot"
+      let kInd := keyEq lo hi klen 0x7669746375646e69 0x65 9 -- "inductive"
       if kMeta || kAx || kDef || kThm || kOp || kQuot || kInd then
         match expectByte r pAfterKey 58 with
         | none => s.freeThen (.err errReject)
@@ -2356,8 +2473,8 @@ private def parseLevelPair (r : RoBytes) (pos : UInt64) (s : State) : PairRes :=
               | some pEnd => .ok pEnd s
       else
         if fv == 0 then s.freeThen (.err errReject) else
-        -- Re-parse first field from p0 cleanly, then expect comma, second field, and '}'.
-        let (res1, acc) := parseNodeField r p0 s {}
+        -- Reuse the already-scanned first key without re-parsing!
+        let (res1, acc) := parseNodeFieldKeyed r pAfterKey lo hi klen s {}
         match res1 with
         | .err c => .err c
         | .ok p1 s =>
@@ -2379,51 +2496,349 @@ private inductive LoopRes where
   | ok (st : State)
   | err (code : UInt64)
 
-private def parseLinesLoop (r : RoBytes) (pos : UInt64) (s : State) (fuel : UInt64) : LoopRes :=
-  let p := skipAnyWs r pos
+/-! Pure-register canonical fast-path scanners for the 96%+ hot NDJSON line shapes.
+Every fast scanner reads only `RoBytes`, mutates zero buffers, and returns `nextPos = 0`
+on ANY mismatch (whitespace, reordered keys, escapes, non-ASCII, EOF, sparse IDs, or
+buffer growth), falling back cleanly to the general RFC 8259 parser `parseLineObj`. -/
+
+private def parseU64RawLoop (r : RoBytes) (pos acc : UInt64) : UInt64 × UInt64 :=
+  if _h : pos < r.len then
+    let b := r.getByte pos
+    if b >= 48 && b <= 57 then
+      let d := (b - 48).toUInt64
+      if acc > 1844674407370955161 || (acc == 1844674407370955161 && d > 5) then (0, 0)
+      else parseU64RawLoop r (pos + 1) (acc * 10 + d)
+    else (pos, acc)
+  else (pos, acc)
+termination_by (r.len - pos).toNat
+decreasing_by exact sub_lt_of_lt _h
+
+@[inline] private def parseU64Raw (r : RoBytes) (pos : UInt64) : UInt64 × UInt64 :=
+  if pos >= r.len then (0, 0) else
+  let b := r.getByte pos
+  if b == 48 then
+    if pos + 1 < r.len && r.getByte (pos + 1) >= 48 && r.getByte (pos + 1) <= 57 then (0, 0)
+    else (pos + 1, 0)
+  else if b >= 49 && b <= 57 then
+    parseU64RawLoop r (pos + 1) (b - 48).toUInt64
+  else (0, 0)
+
+@[inline] private def parseBiRaw (r : RoBytes) (pos : UInt64) : UInt64 × UInt32 :=
+  if pos + 16 > r.len then (0, 0) else
+  let w0 := r.readU64LE pos
+  if w0 == 0x22746c7561666564 then (pos + 8, BinderTag.explicit) -- default"
+  else if w0 == 0x746963696c706d69 && r.getByte (pos + 8) == 34 then (pos + 9, BinderTag.implicit) -- implicit"
+  else if w0 == 0x6c706d4974736e69 && r.readU64LE (pos + 5) == 0x22746963696c706d then
+    (pos + 13, BinderTag.instImplicit) -- instImplicit"
+  else if w0 == 0x6d49746369727473 && r.readU64LE (pos + 7) == 0x22746963696c706d then
+    (pos + 15, BinderTag.strictImplicit) -- strictImplicit"
+  else (0, 0)
+
+@[inline] private def match6 (r : RoBytes) (p v : UInt64) : Bool :=
+  p + 8 <= r.len && (r.readU64LE p &&& 0xffffffffffff) == v
+
+@[inline] private def match7 (r : RoBytes) (p v : UInt64) : Bool :=
+  p + 8 <= r.len && (r.readU64LE p &&& 0xffffffffffffff) == v
+
+@[inline] private def match8 (r : RoBytes) (p v : UInt64) : Bool :=
+  p + 8 <= r.len && r.readU64LE p == v
+
+-- Pure-register line scanners (3 GPRs in, <=7 GPRs out = zero .sret!): return nextPos = 0 on ANY non-canonical byte.
+@[noinline] private def fastScanApp (r : RoBytes) (p : UInt64) : UInt64 × UInt64 × UInt64 × UInt64 :=
+  if p + 30 <= r.len && r.readU64LE (p + 6) == 0x3a22677261227b3a then
+    let (q1, argExt) := parseU64Raw r (p + 14)
+    if q1 != 0 && match6 r q1 0x3a226e66222c then
+      let (q2, fnExt) := parseU64Raw r (q1 + 6)
+      if q2 != 0 && match7 r q2 0x3a226569222c7d then
+        let (q3, extId) := parseU64Raw r (q2 + 7)
+        if q3 != 0 && q3 + 1 < r.len && r.readU16LE q3 == 0x0a7d then (q3 + 2, extId, fnExt, argExt)
+        else (0, 0, 0, 0)
+      else (0, 0, 0, 0)
+    else (0, 0, 0, 0)
+  else (0, 0, 0, 0)
+
+@[noinline] private def fastScanLam (r : RoBytes) (q1 : UInt64) :
+    UInt64 × UInt32 × UInt64 × UInt64 × UInt64 :=
+  if q1 + 50 <= r.len && r.readU64LE (q1 + 8) == 0x497265646e696222 &&
+      r.readU64LE (q1 + 14) == 0x223a226f666e4972 then
+    let (q2, bi) := parseBiRaw r (q1 + 22)
+    if q2 != 0 && match8 r q2 0x3a2279646f62222c then
+      let (q3, bodyExt) := parseU64Raw r (q2 + 8)
+      if q3 != 0 && match8 r q3 0x3a22656d616e222c then
+        let (q4, nameExt) := parseU64Raw r (q3 + 8)
+        if q4 != 0 && match8 r q4 0x3a2265707974222c then
+          let (q5, tyExt) := parseU64Raw r (q4 + 8)
+          if q5 != 0 && q5 + 2 < r.len && r.readU16LE q5 == 0x7d7d && r.getByte (q5 + 2) == 10 then
+            (q5 + 3, bi, nameExt, tyExt, bodyExt)
+          else (0, 0, 0, 0, 0)
+        else (0, 0, 0, 0, 0)
+      else (0, 0, 0, 0, 0)
+    else (0, 0, 0, 0, 0)
+  else (0, 0, 0, 0, 0)
+
+@[noinline] private def fastScanForall (r : RoBytes) (p : UInt64) :
+    UInt64 × UInt32 × UInt64 × UInt64 × UInt64 × UInt64 :=
+  if p + 60 <= r.len && r.readU64LE (p + 8) == 0x6e6962227b3a2245 &&
+      r.readU64LE (p + 16) == 0x226f666e49726564 && r.readU64LE (p + 18) == 0x223a226f666e4972 then
+    let (q1, bi) := parseBiRaw r (p + 26)
+    if q1 != 0 && match8 r q1 0x3a2279646f62222c then
+      let (q2, bodyExt) := parseU64Raw r (q1 + 8)
+      if q2 != 0 && match8 r q2 0x3a22656d616e222c then
+        let (q3, nameExt) := parseU64Raw r (q2 + 8)
+        if q3 != 0 && match8 r q3 0x3a2265707974222c then
+          let (q4, tyExt) := parseU64Raw r (q3 + 8)
+          if q4 != 0 && match7 r q4 0x3a226569222c7d then
+            let (q5, extId) := parseU64Raw r (q4 + 7)
+            if q5 != 0 && q5 + 1 < r.len && r.readU16LE q5 == 0x0a7d then
+              (q5 + 2, bi, extId, nameExt, tyExt, bodyExt)
+            else (0, 0, 0, 0, 0, 0)
+          else (0, 0, 0, 0, 0, 0)
+        else (0, 0, 0, 0, 0, 0)
+      else (0, 0, 0, 0, 0, 0)
+    else (0, 0, 0, 0, 0, 0)
+  else (0, 0, 0, 0, 0, 0)
+
+@[noinline] private def fastScanProj (r : RoBytes) (q1 : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt64 :=
+  if q1 + 40 <= r.len && r.readU64LE (q1 + 7) == 0x3a22786469227b3a then
+    let (q2, idxVal) := parseU64Raw r (q1 + 15)
+    if q2 != 0 && idxVal <= 0xffffffff && q2 + 12 <= r.len &&
+        r.readU64LE q2 == 0x746375727473222c && r.readU64LE (q2 + 2) == 0x3a22746375727473 then
+      let (q3, sExt) := parseU64Raw r (q2 + 10)
+      if q3 != 0 && q3 + 14 <= r.len &&
+          r.readU64LE q3 == 0x614e65707974222c && r.readU64LE (q3 + 4) == 0x3a22656d614e6570 then
+        let (q4, tnExt) := parseU64Raw r (q3 + 12)
+        if q4 != 0 && q4 + 2 < r.len && r.readU16LE q4 == 0x7d7d && r.getByte (q4 + 2) == 10 then
+          (q4 + 3, tnExt, idxVal, sExt)
+        else (0, 0, 0, 0)
+      else (0, 0, 0, 0)
+    else (0, 0, 0, 0)
+  else (0, 0, 0, 0)
+
+@[noinline] private def fastScanStr (r : RoBytes) (q1 : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt64 :=
+  if q1 + 24 <= r.len && r.readU64LE (q1 + 6) == 0x3a22657270227b3a then
+    let (q2, preExt) := parseU64Raw r (q1 + 14)
+    if q2 != 0 && match8 r q2 0x223a22727473222c then
+      let sStart := q2 + 8
+      let sEnd := scanPlainAscii r sStart
+      if sEnd + 3 < r.len && r.readU32LE sEnd == 0x0a7d7d22 then (sEnd + 4, preExt, sStart, sEnd - sStart)
+      else (0, 0, 0, 0)
+    else (0, 0, 0, 0)
+  else (0, 0, 0, 0)
+
+@[noinline] private def fastScanNum (r : RoBytes) (q1 : UInt64) : UInt64 × UInt64 × UInt64 :=
+  if q1 + 22 <= r.len && r.readU64LE (q1 + 4) == 0x3a2269227b3a226d then
+    let (q2, numVal) := parseU64Raw r (q1 + 12)
+    if q2 != 0 && match7 r q2 0x3a22657270222c then
+      let (q3, preExt) := parseU64Raw r (q2 + 7)
+      if q3 != 0 && q3 + 2 < r.len && r.readU16LE q3 == 0x7d7d && r.getByte (q3 + 2) == 10 then
+        (q3 + 3, preExt, numVal)
+      else (0, 0, 0)
+    else (0, 0, 0)
+  else (0, 0, 0)
+
+@[noinline] private def fastScanConst (r : RoBytes) (p : UInt64) :
+    UInt64 × UInt64 × UInt64 × UInt32 × UInt64 × UInt64 :=
+  if p + 32 <= r.len && r.readU64LE (p + 8) == 0x22656d616e227b3a &&
+      r.readU64LE (p + 9) == 0x3a22656d616e227b then
+    let (q1, nameExt) := parseU64Raw r (p + 17)
+    if q1 != 0 && match7 r q1 0x5b3a227375222c then
+      let qU := q1 + 7
+      if qU + 8 <= r.len && r.readU64LE qU == 0x3a226569222c7d5d then
+        let (q2, extId) := parseU64Raw r (qU + 8)
+        if q2 != 0 && q2 + 1 < r.len && r.readU16LE q2 == 0x0a7d then (q2 + 2, extId, nameExt, 0, 0, 0)
+        else (0, 0, 0, 0, 0, 0)
+      else
+        let (q2, u0Ext) := parseU64Raw r qU
+        if q2 != 0 && q2 + 8 <= r.len && r.readU64LE q2 == 0x3a226569222c7d5d then
+          let (q3, extId) := parseU64Raw r (q2 + 8)
+          if q3 != 0 && q3 + 1 < r.len && r.readU16LE q3 == 0x0a7d then (q3 + 2, extId, nameExt, 1, u0Ext, 0)
+          else (0, 0, 0, 0, 0, 0)
+        else if q2 != 0 && q2 < r.len && r.getByte q2 == 44 then
+          let (q3, u1Ext) := parseU64Raw r (q2 + 1)
+          if q3 != 0 && q3 + 8 <= r.len && r.readU64LE q3 == 0x3a226569222c7d5d then
+            let (q4, extId) := parseU64Raw r (q3 + 8)
+            if q4 != 0 && q4 + 1 < r.len && r.readU16LE q4 == 0x0a7d then (q4 + 2, extId, nameExt, 2, u0Ext, u1Ext)
+            else (0, 0, 0, 0, 0, 0)
+          else (0, 0, 0, 0, 0, 0)
+        else (0, 0, 0, 0, 0, 0)
+    else (0, 0, 0, 0, 0, 0)
+  else (0, 0, 0, 0, 0, 0)
+
+private structure FastLine where
+  nx : UInt64
+  kind : UInt32 -- 0=slow, 1=app, 2=lam, 3=forallE, 4=proj, 5=str, 6=num, 7=const
+  extId : UInt64
+  a : UInt64
+  b : UInt64
+  c : UInt64
+  e : UInt32
+
+private def FastLine.slow : FastLine := ⟨0, 0, 0, 0, 0, 0, 0⟩
+
+@[noinline] private def fastScanLine (r : RoBytes) (p : UInt64) : FastLine :=
+  if p + 8 > r.len then FastLine.slow else
+  let w0 := r.readU64LE p
+  if w0 == 0x7b3a22707061227b then -- {"app":{
+    let (nx, extId, fnExt, argExt) := fastScanApp r p
+    if nx != 0 then ⟨nx, 1, extId, fnExt, argExt, 0, 0⟩ else FastLine.slow
+  else if (w0 &&& 0xffffffffffff) == 0x3a226569227b then -- {"ie":
+    let (q1, extId) := parseU64Raw r (p + 6)
+    let kw := if q1 != 0 && q1 + 8 <= r.len then r.readU64LE q1 else 0
+    if kw == 0x7b3a226d616c222c then
+      let (nx, bi, nameExt, tyExt, bodyExt) := fastScanLam r q1
+      if nx != 0 then ⟨nx, 2, extId, nameExt, tyExt, bodyExt, bi⟩ else FastLine.slow
+    else if kw == 0x3a226a6f7270222c then
+      let (nx, tnExt, idxVal, sExt) := fastScanProj r q1
+      if nx != 0 then ⟨nx, 4, extId, tnExt, idxVal, sExt, 0⟩ else FastLine.slow
+    else FastLine.slow
+  else if w0 == 0x6c6c61726f66227b then -- {"forall
+    let (nx, bi, extId, nameExt, tyExt, bodyExt) := fastScanForall r p
+    if nx != 0 then ⟨nx, 3, extId, nameExt, tyExt, bodyExt, bi⟩ else FastLine.slow
+  else if (w0 &&& 0xffffffffffff) == 0x3a226e69227b then -- {"in":
+    let (q1, extId) := parseU64Raw r (p + 6)
+    let kw := if q1 != 0 && q1 + 8 <= r.len then r.readU64LE q1 else 0
+    if kw == 0x7b3a22727473222c then
+      let (nx, preExt, sStart, sLen) := fastScanStr r q1
+      if nx != 0 then ⟨nx, 5, extId, preExt, sStart, sLen, 0⟩ else FastLine.slow
+    else if kw == 0x7b3a226d756e222c then
+      let (nx, preExt, numVal) := fastScanNum r q1
+      if nx != 0 then ⟨nx, 6, extId, preExt, numVal, 0, 0⟩ else FastLine.slow
+    else FastLine.slow
+  else if w0 == 0x2274736e6f63227b then -- {"const"
+    let (nx, extId, nameExt, nUs, u0Ext, u1Ext) := fastScanConst r p
+    if nx != 0 then ⟨nx, 7, extId, nameExt, u0Ext, u1Ext, nUs⟩ else FastLine.slow
+  else FastLine.slow
+
+private structure ColdState where
+  ls : LinU32Vec
+  ds : LinU32Vec
+  sc : LinBuf
+  tmp : LinU32Vec
+  qm : UInt32
+  qid : UInt32
+  fv : UInt32
+
+@[noinline] private def packState (bs : LinBuf) (aux ns : LinU32Vec) (es : LinBuf)
+    (nm lm em : LinU32Vec) (cold : ColdState) : State :=
+  let ⟨ls, ds, sc, tmp, qm, qid, fv⟩ := cold
+  joinState (joinTables bs aux ns ls es ds) (joinMaps nm lm em sc tmp) qm qid fv
+
+@[noinline] private def slowStep (r : RoBytes) (p : UInt64)
+    (bs : LinBuf) (aux ns : LinU32Vec) (es : LinBuf)
+    (nm lm em : LinU32Vec) (cold : ColdState) : StepRes :=
+  let s := packState bs aux ns es nm lm em cold
+  match parseLineObj r p s with
+  | .err c => .err c
+  | .ok pEnd s =>
+    let pEnd := skipWs r pEnd
+    if pEnd < r.len && r.getByte pEnd != 10 then s.freeThen (.err errReject)
+    else .ok pEnd s
+
+/-- Fast-path loop keeping hot linear buffers unpacked in loop registers (11 args <= 16).
+Handles canonical lean4export app/lam/forallE/const/str/num/proj with zero State boxing
+or @[noinline] calls; falls back to slowStep on anything else. -/
+private def parseLinesFast (r : RoBytes) (pos : UInt64)
+    (bs : LinBuf) (aux ns : LinU32Vec) (es : LinBuf)
+    (nm lm em : LinU32Vec) (cold : ColdState) (fv : UInt32) (fuel : UInt64) : LoopRes :=
+  let p := if pos < r.len && r.getByte pos == 10 then pos + 1 else skipAnyWs r pos
   if p >= r.len then
-    let (s, fv) := getFormatVer s
-    let (s, qm, _) := getQuotInfo s
-    if fv == 0 || (qm != 0 && qm != 15) then
-      s.freeThen (.err errReject)
-    else .ok s
-  else if fuel = 0 then s.freeThen (.err errReject)
+    let ⟨ls, ds, sc, tmp, qm, qid, cfv⟩ := cold
+    let s := joinState (joinTables bs aux ns ls es ds) (joinMaps nm lm em sc tmp) qm qid cfv
+    if cfv == 0 || (qm != 0 && qm != 15) then s.freeThen (.err errReject) else .ok s
+  else if fuel = 0 then
+    (packState bs aux ns es nm lm em cold).freeThen (.err errReject)
   else
-    match parseLineObj r p s with
-    | .err c => .err c
-    | .ok pEnd s =>
-      let pEnd := skipWs r pEnd
-      if pEnd < r.len && r.getByte pEnd != 10 then s.freeThen (.err errReject)
-      else parseLinesLoop r pEnd s (fuel - 1)
+    let fl := if fv != 0 then fastScanLine r p else FastLine.slow
+    let k := fl.kind
+    let idOk := k != 0 && fl.extId <= 0x3fffffff
+    let eid := es.len / 24
+    let exprRoom := idOk && fl.extId == em.len && em.spare >= 1 && es.spare >= 24 &&
+      eid < LOCAL_BIT.toUInt64
+    let nid := ns.len / 4
+    let nameRoom := idOk && fl.extId == nm.len && nm.spare >= 1 && ns.spare >= 4 &&
+      nid < LOCAL_BIT.toUInt64
+    let fastOk : Bool :=
+      if k == 1 then exprRoom && fl.a < em.len && fl.b < em.len &&
+        em.get fl.a != NONE_ID && em.get fl.b != NONE_ID
+      else if k == 2 || k == 3 then exprRoom && fl.a < nm.len && fl.b < em.len && fl.c < em.len &&
+        nm.get fl.a != NONE_ID && em.get fl.b != NONE_ID && em.get fl.c != NONE_ID
+      else if k == 4 then exprRoom && fl.a < nm.len && fl.c < em.len &&
+        nm.get fl.a != NONE_ID && nm.get fl.a != 0 && em.get fl.c != NONE_ID
+      else if k == 5 then nameRoom && fl.a < nm.len && nm.get fl.a != NONE_ID &&
+        bs.spare >= fl.c && bs.len + fl.c <= 0xffffffff
+      else if k == 6 then nameRoom && fl.a < nm.len && nm.get fl.a != NONE_ID
+      else if k == 7 then exprRoom && fl.a < nm.len && nm.get fl.a != NONE_ID && nm.get fl.a != 0 &&
+        aux.spare >= fl.e.toUInt64 &&
+        (fl.e == 0 ||
+          (fl.e == 1 && fl.b < lm.len && lm.get fl.b != NONE_ID) ||
+          (fl.e == 2 && fl.b < lm.len && fl.c < lm.len && lm.get fl.b != NONE_ID && lm.get fl.c != NONE_ID))
+      else false
+    if fastOk then
+      if k == 1 then
+        let es := writeExpr6 es ExprTag.app (em.get fl.a) (em.get fl.b) 0 0 0
+        parseLinesFast r fl.nx bs aux ns es nm lm (em.push eid.toUInt32) cold fv (fuel - 1)
+      else if k == 2 || k == 3 then
+        let tag := if k == 2 then ExprTag.lam else ExprTag.forallE
+        let es := writeExpr6 es tag (nm.get fl.a) fl.e (em.get fl.b) (em.get fl.c) 0
+        parseLinesFast r fl.nx bs aux ns es nm lm (em.push eid.toUInt32) cold fv (fuel - 1)
+      else if k == 4 then
+        let es := writeExpr6 es ExprTag.proj (nm.get fl.a) fl.b.toUInt32 (em.get fl.c) 0 0
+        parseLinesFast r fl.nx bs aux ns es nm lm (em.push eid.toUInt32) cold fv (fuel - 1)
+      else if k == 5 then
+        let off := bs.len.toUInt32
+        let preId := nm.get fl.a
+        parseLinesFast r fl.nx (bs.copyFromRo r fl.b fl.c) aux (four ns NameTag.str preId off fl.c.toUInt32)
+          es (nm.push nid.toUInt32) lm em cold fv (fuel - 1)
+      else if k == 6 then
+        let preId := nm.get fl.a
+        parseLinesFast r fl.nx bs aux (four ns NameTag.num preId fl.b.toUInt32 (fl.b >>> 32).toUInt32)
+          es (nm.push nid.toUInt32) lm em cold fv (fuel - 1)
+      else
+        let aOff := aux.len.toUInt32
+        let aux := if fl.e == 0 then aux else if fl.e == 1 then aux.push (lm.get fl.b)
+          else (aux.push (lm.get fl.b)).push (lm.get fl.c)
+        let es := writeExpr6 es ExprTag.const (nm.get fl.a) aOff fl.e 0 0
+        parseLinesFast r fl.nx bs aux ns es nm lm (em.push eid.toUInt32) cold fv (fuel - 1)
+    else
+      match slowStep r p bs aux ns es nm lm em cold with
+      | .err c => .err c
+      | .ok pEnd ⟨⟨bs, aux, ns, ls, es, ds⟩, ⟨nm, lm, em, sc, tmp⟩, qm, qid, fv⟩ =>
+        parseLinesFast r pEnd bs aux ns es nm lm em ⟨ls, ds, sc, tmp, qm, qid, fv⟩ fv (fuel - 1)
 termination_by fuel.toNat
-decreasing_by exact pred64_lt (by assumption)
+decreasing_by all_goals exact pred64_lt (by assumption)
+
+private def parseLinesLoop (r : RoBytes) (pos : UInt64) (s : State) (fuel : UInt64) : LoopRes :=
+  let ⟨⟨bs, aux, ns, ls, es, ds⟩, ⟨nm, lm, em, sc, tmp⟩, qm, qid, fv⟩ := s
+  parseLinesFast r pos bs aux ns es nm lm em ⟨ls, ds, sc, tmp, qm, qid, fv⟩ fv fuel
 
 private def initState : Option State :=
-  match LinBuf.allocTag 740 1024 with
+  match LinBuf.allocTag 740 4096 with
   | none => none
   | some bs =>
-    match LinU32Vec.allocTag 741 512 with
+    match LinU32Vec.allocTag 741 1024 with
     | none => bs.freeThen none
     | some aux =>
-      match LinU32Vec.allocTag 742 256 with
+      match LinU32Vec.allocTag 742 1024 with
       | none => bs.freeThen (aux.freeThen none)
       | some ns =>
-        match LinU32Vec.allocTag 743 128 with
+        match LinU32Vec.allocTag 743 256 with
         | none => bs.freeThen (aux.freeThen (ns.freeThen none))
         | some ls =>
-          match LinU32Vec.allocTag 744 512 with
+          match LinBuf.allocTag 744 16384 with
           | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen none)))
           | some es =>
-            match LinU32Vec.allocTag 745 256 with
+            match LinU32Vec.allocTag 745 512 with
             | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen none))))
             | some ds =>
-              match LinU32Vec.allocTag 746 128 with
+              match LinU32Vec.allocTag 746 256 with
               | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen (ds.freeThen none)))))
               | some nm =>
                 match LinU32Vec.allocTag 747 64 with
                 | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen (ds.freeThen (nm.freeThen none))))))
                 | some lm =>
-                  match LinU32Vec.allocTag 748 256 with
+                  match LinU32Vec.allocTag 748 1024 with
                   | none => bs.freeThen (aux.freeThen (ns.freeThen (ls.freeThen (es.freeThen (ds.freeThen (nm.freeThen (lm.freeThen none)))))))
                   | some em =>
                     match LinBuf.allocTag 749 256 with
@@ -2438,8 +2853,17 @@ private def initState : Option State :=
                         let lm := lm.push 0
                         some (joinState (joinTables bs aux ns ls es ds) (joinMaps nm lm em sc tmp) 0 NONE_ID 0)
 
+private def writePairs (out : LinBuf) (v : LinU32Vec) (i pairs : UInt64) : LinBuf × LinU32Vec :=
+  if pairs = 0 then (out, v) else
+  let w := pack2 (v.get i) (v.get (i + 1))
+  writePairs (out.writeU64LE w) v (i + 2) (pairs - 1)
+termination_by pairs.toNat
+decreasing_by exact pred64_lt (by assumption)
+
 private def appendWords (out : LinBuf) (v : LinU32Vec) : LinBuf :=
-  let (out, v) := Phase1Env.writeWords out v 0 v.len
+  let pairs := v.len / 2
+  let (out, v) := writePairs out v 0 pairs
+  let out := if v.len &&& 1 != 0 then out.writeU32LE (v.get (v.len - 1)) else out
   v.freeThen out
 
 private def encodeKexp (s : State) (policy : UInt32) : ParseRes :=
@@ -2449,9 +2873,9 @@ private def encodeKexp (s : State) (policy : UInt32) : ParseRes :=
   let na := aux.len
   let nn := ns.len / 4
   let nl := ls.len / 4
-  let ne := es.len / 6
+  let ne := es.len / 24
   let nd := ds.len / 8
-  let payload := alignEnv nb + alignEnv (4 * na) + 4 * (ns.len + ls.len + es.len + ds.len)
+  let payload := alignEnv nb + alignEnv (4 * na) + 4 * (ns.len + ls.len + ds.len) + es.len
   let buf := if nb > 0xffffffff || na > 0xffffffff || nn > 0x80000000 || nl > 0x80000000 ||
       ne > 0x80000000 || nd > 0xffffffff then none else LinBuf.alloc (64 + payload)
   match buf with
@@ -2466,11 +2890,12 @@ private def encodeKexp (s : State) (policy : UInt32) : ParseRes :=
     let out := out.copyFromRo bs.toRoBytes 0 nb
     let out := appendWords (Phase1Env.pad out (alignEnv nb - nb)) aux
     let out := appendWords (Phase1Env.pad out (alignEnv (4 * na) - 4 * na)) ns
-    let out := appendWords (appendWords (appendWords out ls) es) ds
+    let out := appendWords out ls
+    let out := out.copyFromRo es.toRoBytes 0 es.len
+    let out := appendWords out ds
     if out.len != 64 + payload then out.freeThen (.err errOom) else .ok out
 
 def parseNdjson (r : RoBytes) (policy : UInt32) : ParseRes :=
-  if !KexpParse.utf8 r 0 r.len 0 0 0 then .err errReject else
   match initState with
   | none => .err errOom
   | some s =>

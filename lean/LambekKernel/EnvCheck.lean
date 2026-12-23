@@ -451,4 +451,8 @@ def checkTranslated (buf : LinBuf) (threadsLog2 : UInt32) (o : Checks) : Verdict
   if threadsLog2 > 3 then buf.freeThen ⟨3,0,none⟩ else
   checkParsed (KexpParse.parseKexpTrusted buf.toRoBytes) threadsLog2 o
 
+def checkTranslatedNdjson (buf : LinBuf) (threadsLog2 : UInt32) (o : Checks) : Verdict :=
+  if threadsLog2 > 3 then buf.freeThen ⟨3,0,none⟩ else
+  checkParsed (KexpParse.parseKexpFromNdjson buf.toRoBytes) threadsLog2 o
+
 end LambekKernel.EnvCheck
