@@ -14,6 +14,27 @@ def constructors (c : Context) (t : Ty) : Res (List (String × List Ty)) := do
     return d.ctors
   | _ => throw "expected inductive data"
 
+private def validSelfCalls (name : String) (ts : List Ty) (idx : Nat) (child : Term) : Term → Bool
+  | .mk op _ args =>
+    (match op with
+     | .call n us => n != name || (us == ts && args[idx]? == some child)
+     | _ => true) && args.all (validSelfCalls name ts idx child)
+
+/-- The single IH of Nat.rec / List.rec is available only in the step arm
+    and only at the immediate predecessor / tail. Open that field with a
+    fresh variable so nested binders cannot change its identity. -/
+def structuralParam (c : Context) (name : String) (ts : List Ty) (ps : Params)
+    (body : Term) : Res Nat := do
+  let err := "recursive definition must structurally decrease by a top-level match on Nat or Sequence"
+  let .mk (.matchExpr t _) _ [.mk (.var x) _ [], base, step] := body | throw err
+  unless t == .nat || (t matches .seq _) do throw err
+  let some (_, idx) := ps.zipIdx.find? (·.1 == (x,t)) | throw err
+  let [_, (_, fields)] ← constructors c t | throw err
+  let vs := fields.zipIdx.map fun (ft, j) => Term.var s!"#rec_{j}" ft
+  let some child := vs.getLast? | throw err
+  if base.calls name || !validSelfCalls name ts idx child (openMany vs step) then throw err
+  return idx
+
 def checkArgs (es : List Term) (ts : List Ty) : Res Unit := do
   unless es.length == ts.length do throw "wrong arity"
   for e in es, t in ts do e.require (.val t)

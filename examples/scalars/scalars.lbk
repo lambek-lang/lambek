@@ -1,0 +1,26 @@
+package scalars
+
+## alias Bytes := Sequence[U8]
+## large alias Predicate := Bytes -> Proposition
+## inductive Order { Less, Equal, Greater }
+
+fn compare(x: U8, y: U8) -> Bool {
+    different := x != y
+    smaller := y > x
+    return smaller == different
+}
+
+pub fn main() -> U64 {
+    x := U8(129)
+    y := U8(255)
+    a := U16(256) << U16(1)
+    b := (a | U16(3)) ^ U16(1)
+    c := b & U16(511)
+    if c != U16(2) { return 1 }
+    if !(b >= U16(514)) { return 2 }
+    if !compare(x, y) { return 3 }
+    if compare(y, x) != false { return 4 }
+    folded: Bool := 2 <= 3
+    if folded == true { return 0 }
+    return 5
+}

@@ -31,66 +31,6 @@ private def parameters (c : Context) (args : Ast.GhostParams) : Res Context := d
     ctx ← ctx.bindVar x (← resolveTy c t)
   return ctx
 
-mutual
-/-- Check whether every self-call to `name` structurally decreases on parameter `k`
-    (with root variable `rootVar`) via a `matchExpr` constructor subterm. -/
-private def structuralOk (c : Context) (name : String) (tvars : List Ty) (k : Nat)
-    (rootVar : String) (subterms : List Nat) : Term → Bool
-  | .mk (.lam _) _ [b] =>
-    structuralOk c name tvars k rootVar (subterms.map (· + 1)) b
-  | .mk (.quant ..) _ [b] =>
-    structuralOk c name tvars k rootVar (subterms.map (· + 1)) b
-  | .mk (.matchExpr st cs) _ (scrut :: arms) =>
-    structuralOk c name tvars k rootVar subterms scrut &&
-    let isTarget := match scrut with
-      | .mk (.var x) _ [] => x == rootVar
-      | .mk (.bound i) _ [] => subterms.contains i
-      | _ => false
-    let ctors := (constructors c st).toOption.getD []
-    structuralArms c name tvars k rootVar subterms st isTarget (cs.zip ctors) arms
-  | .mk (.call fn ts) _ args =>
-    structuralList c name tvars k rootVar subterms args &&
-    (fn != name || (ts == tvars && match args[k]? with
-      | some (.mk (.bound i) _ []) => subterms.contains i
-      | _ => false))
-  | .mk _ _ es => structuralList c name tvars k rootVar subterms es
-termination_by e => sizeOf e
-
-private def structuralList (c : Context) (name : String) (tvars : List Ty) (k : Nat)
-    (rootVar : String) (subterms : List Nat) (es : List Term) : Bool :=
-  match es with
-  | [] => true
-  | a :: as =>
-    structuralOk c name tvars k rootVar subterms a &&
-    structuralList c name tvars k rootVar subterms as
-termination_by sizeOf es
-
-private def structuralArms (c : Context) (name : String) (tvars : List Ty) (k : Nat)
-    (rootVar : String) (subterms : List Nat) (st : Ty) (isTarget : Bool)
-    (metaList : List ((String × Nat) × (String × List Ty))) (arms : List Term) : Bool :=
-  match metaList, arms with
-  | [], [] => true
-  | ((_, arity), (_, fieldTys)) :: restM, arm :: restA =>
-    let shifted := subterms.map (· + arity)
-    let added := if !isTarget then [] else
-      (fieldTys.zipIdx).filterMap fun (ft, j) => if ft == st then some j else none
-    structuralOk c name tvars k rootVar (added ++ shifted) arm &&
-    structuralArms c name tvars k rootVar subterms st isTarget restM restA
-  | _, _ => false
-termination_by sizeOf arms
-end
-
-private def isInductiveParam : Ty → Bool
-  | .nat | .seq _ | .opt _ | .bool | .data _ [] => true
-  | _ => false
-
-private def findRecParam (c : Context) (name : String) (tvars : List Ty) (ps : Params)
-    (body : Term) : Res Nat := do
-  for ((x, t), k) in ps.zipIdx do
-    if isInductiveParam t && structuralOk c name tvars k x [] body then
-      return k
-  throw "recursive definition must structurally decrease on an inductive parameter"
-
 private partial def mentionsVar (n : String) : Ast.GhostExpr → Bool
   | .var x => x == n
   | .app fn args => mentionsVar n fn || args.any (mentionsVar n)
@@ -119,7 +59,7 @@ private def checkSpec (m : CheckedModule) (h : Ast.GhostHeader) (args : Ast.Ghos
     let recCtx : Context := { c with globals := { m with specs := m.specs ++ [stub] } }
     let v ← infer 128 recCtx body (some k)
     let tvars := h.typeParams.map fun (x, _) => Ty.tvar x
-    let idx ← findRecParam recCtx h.name tvars ps v
+    let idx ← structuralParam recCtx h.name tvars ps v
     let realStub : CheckedSpec := ⟨kind, h, ps, k, v, some idx, .none⟩
     let checkCtx : Context := { c with globals := { m with specs := m.specs ++ [realStub] } }
     Check.checkTerm checkCtx [] v
@@ -235,13 +175,13 @@ def checkTheorem (m : CheckedModule) (h : Ast.GhostHeader) (args : Ast.GhostPara
   return ⟨h, params, req, ens, statement, term, a.floor, a.pending, ext, root.inhabited⟩
 
 def declaration (m : CheckedModule) : Ast.SpecDecl → Res CheckedModule
-  | .enumDecl h ctors => do
+  | .inductiveDecl h ctors => do
     let out ← checkEnum m h ctors
     return { out with order := out.order ++ [.enum h.name] }
   | .typeAlias h large body => do
     let t ← resolveTy (← header m h) body
     if !large && t.sortOf != .type then
-      throw "large type requires ## large type"
+      throw "large type requires ## large alias"
     return { m with aliases := m.aliases ++ [⟨h, large, t⟩], order := m.order ++ [.alias h.name] }
   | .quot h base rel eq => do
     let out ← checkQuot m h base rel eq

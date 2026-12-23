@@ -132,6 +132,7 @@ private def Source.load : Source → IO Prog
     let src ← IO.FS.readFile path
     IO.ofExcept (LambekLang.checkErasure src)
     let m ← IO.ofExcept (LambekLang.parse src (path.toString.endsWith ".lbkc"))
+    IO.ofExcept (LambekLang.PSTT.Check.runtimeBoundary m)
     if checkSpec then
       let checked ← IO.ofExcept (LambekLang.PSTT.checkModule m >>= LambekLang.PSTT.Discharger.dischargeModule)
       discard <| IO.ofExcept (LambekLang.PSTT.FuncVC.verifyModule m checked)

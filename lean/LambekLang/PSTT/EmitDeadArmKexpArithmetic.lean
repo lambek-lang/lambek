@@ -1,3 +1,4 @@
+import LambekKexp.ProofBaseRoots
 import LambekLang.PSTT.EmitDeadArmKexpBridge
 
 namespace LambekLang.PSTT.EmitDeadArmKexp
@@ -21,6 +22,43 @@ private def asWord : AExpr → AExpr
   | .modConst a k => if k == M then .u64Trunc a else .modConst a k
   | a => a
 
+open LambekKexp.ProofBaseRoots
+
+/-- Normalize the redundant word truncations inserted around each ALU
+    operand. The second component proves equality with the original input. -/
+private def normalizeWord (x : AExpr) : AExpr × E :=
+  match x with
+  | .add a b | .sub a b =>
+    let (u,h) := normalizeWord a
+    let (v,g) := normalizeWord b
+    let add := x matches .add ..
+    (if add then .add u v else .sub u v,
+      mkApp6 (mkConst (if add then ``addEq else ``subEq)) (ev a) (ev b) (ev u) (ev v) h g)
+  | .divConst a k =>
+    let (u,h) := normalizeWord a
+    (.divConst u k,mkApp4 (mkConst ``divEq) (ev a) (ev u) (toExpr k) h)
+  | .modConst a _ | .u64Trunc a =>
+    if !(asWord x matches .u64Trunc _) then (x,numEq (ev x)) else
+    let (u,h) := normalizeWord a
+    match u with
+    | .u64Trunc v => (u,mkApp3 (mkConst ``wordAgain) (ev a) (ev v) h)
+    | .const n => (.const (n % M),mkApp3 (mkConst ``wordEq) (ev a) (ev u) h)
+    | _ => (.u64Trunc u,mkApp3 (mkConst ``wordEq) (ev a) (ev u) h)
+  | _ => (x,numEq (ev x))
+
+private def strictFacts (a b : AExpr) (h : E) : Given := Id.run do
+  let (x,hx) := normalizeWord a
+  let (y,hy) := normalizeWord b
+  let lt := mkApp7 (mkConst ``ltNorm) (ev a) (ev b) (ev x) (ev y) hx hy h
+  let facts : Given := [(.lt x y,lt)]
+  let .u64Trunc hi := y | return facts
+  let args := #[ev x,ev y,lt,mkApp (mkConst ``wordLt) (ev hi)]
+  let diff := fun z => AExpr.u64Trunc (.sub (.add y (.const M)) z)
+  let m := AExpr.u64Trunc (.add x (.u64Trunc (.divConst (diff x) 2)))
+  return facts ++ [(.lt m y,mkAppN (mkConst ``midUpper) args),
+    (.le x m,mkAppN (mkConst ``midLower) args),
+    (.lt (diff (.const 1)) y,mkAppN (mkConst ``decLt) args)]
+
 private def splitFacts (p : APred) (h : E) : Given :=
   match p with
   | .and a b =>
@@ -30,9 +68,10 @@ private def splitFacts (p : APred) (h : E) : Given :=
     match t with
     | .u64Trunc (.modConst (.ite (.lt a b) (.const 1) (.const 0)) k) =>
       if t == s && k == M then
-        [(.lt (asWord a) (asWord b),mkApp3 (mkConst ``less) (ev a) (ev b) h)]
+        strictFacts a b (mkApp3 (mkConst ``less) (ev a) (ev b) h)
       else []
     | _ => []
+  | .lt a b => (p,h) :: strictFacts a b h
   | _ => [(p,h)]
 
 private def given (ps : List APred) : Given := Id.run do
@@ -79,6 +118,15 @@ private def valid (hs : Given) : Option E := do
       if i == j then return h
   none
 
+private def atMostSize (hs : Given) (x : AExpr) : Option E := do
+  if let some h := equalsSize hs x then return mkApp3 (mkConst ``leFromEq) (ev x) cap h
+  for (p,h) in hs do
+    if let .le a b := p then
+      if a == x then
+        if let some eq := equalsSize hs b then
+          return mkApp5 (mkConst ``leBound) (ev x) (ev b) cap h eq
+  none
+
 private def smaller (hs : Given) : Nat → AExpr → Option Lean.Expr
   | 0,_ => none
   | fuel+1,x => do
@@ -87,7 +135,7 @@ private def smaller (hs : Given) : Nat → AExpr → Option Lean.Expr
         if a = x then
           if let some eq := equalsSize hs b then
             return mkApp5 (mkConst ``bound) (ev a) (ev b) cap h eq
-          if let some hLe := hs.lookup (.le b size) then
+          if let some hLe := atMostSize hs b then
             return mkApp5 (mkConst ``Nat.lt_of_lt_of_le) (ev a) (ev b) cap h hLe
       if let .le a b := p then
         if a = x then
@@ -99,11 +147,15 @@ private def smaller (hs : Given) : Nat → AExpr → Option Lean.Expr
     | .u64Trunc a => return mkApp4 (mkConst ``smallMod) (ev a) (toExpr M) cap (← smaller hs fuel a)
     | .modConst a k => return mkApp4 (mkConst ``smallMod) (ev a) (toExpr k) cap (← smaller hs fuel a)
     | .divConst a k => return mkApp4 (mkConst ``smallDiv) (ev a) (toExpr k) cap (← smaller hs fuel a)
-    | .const 0 =>
+    | .const k =>
       for (p,h) in hs do
-        if let .eq (.bufLen 0) (.const n) := p then
-          guard (n > 0)
-          return mkApp4 (mkConst ``positive) cap (toExpr n) h (naturalLt 0 n)
+        if let .eq a b := p then
+          if b == size then
+            if let some n := numeral a then
+              if k < n then return mkApp5 (mkConst ``constantLt) (toExpr k) (toExpr n) cap h (naturalLt k n)
+          if a == size then
+            if let some n := numeral b then
+              if k < n then return mkApp5 (mkConst ``changeBound) (toExpr k) cap (toExpr n) (naturalLt k n) h
       none
     | _ => none
 
@@ -188,6 +240,26 @@ private def equal (hs : Given) (x y : AExpr) : Option E := do
   guard (x == .add (.u64Trunc c.l) (.u64Trunc c.r) && y == size)
   return mkApp5 (mkConst ``Arithmetic.sum) cap (ev l) (ev r) (ev c.f) c.proof
 
+private def strictSize (hs : Given) (x : AExpr) : Option E := do
+  let (a,h) := normalizeWord x
+  return mkApp7 (mkConst ``ltOfNorm) (ev x) cap (ev a) cap h (numEq cap) (← smaller hs 32 a)
+
+private def leProof (hs : Given) (x y : AExpr) : Option E := do
+  if let some h := hs.lookup (.le x y) then return h
+  if let some h := hs.lookup (.lt x y) then
+    return mkApp3 (mkConst ``Nat.le_of_lt) (ev x) (ev y) h
+  if let .u64Trunc (.add a (.const 1)) := x then
+    if let some h := hs.lookup (.lt a y) then
+      return mkApp3 (mkConst ``stepLe) (ev a) (ev y) h
+  if let some eq := equalsSize hs y then
+    if let some h := atMostSize hs x then
+      let g := mkApp4 (mkConst ``Eq.symm [1]) (mkConst ``Nat) (ev y) cap eq
+      return mkApp5 (mkConst ``leBound) (ev x) cap (ev y) h g
+    if let some h := smaller hs 32 x then
+      return mkApp3 (mkConst ``Nat.le_of_lt) (ev x) (ev y)
+        (mkApp5 (mkConst ``changeBound) (ev x) (ev y) cap h eq)
+  atMost hs x y
+
 private def arithmetic (hs : Given) : APred → Option E
   | .tt => some (mkConst ``True.intro)
   | .and (.eq (.add (.const 0) l) f) (.lt i (.bufLen 0)) => do
@@ -198,16 +270,19 @@ private def arithmetic (hs : Given) : APred → Option E
   | .and p q => do
     return mkApp5 (mkConst ``pair) env (toExpr p) (toExpr q) (← arithmetic hs p) (← arithmetic hs q)
   | .lt x y => do
-    return mkApp5 (mkConst ``changeBound) (ev x) (ev y) cap (← smaller hs 32 x) (← equalsSize hs y)
+    return mkApp5 (mkConst ``changeBound) (ev x) (ev y) cap (← strictSize hs x) (← equalsSize hs y)
   | .not (.not (.lt x y)) => do
-    return mkApp5 (mkConst ``live) (ev x) (ev y) cap (← smaller hs 32 x) (← equalsSize hs y)
+    return mkApp5 (mkConst ``live) (ev x) (ev y) cap (← strictSize hs x) (← equalsSize hs y)
   | .allRange i (.bufLen 0) (.lt x (.bufLen 0)) => do return (← stores hs i x).2
   | .allRange _ n (.lt (.const 0) m) => do
     let k ← numeral n
     guard (n == m && k > 0)
     return mkApp2 (mkConst ``zeroed) (toExpr k) (naturalLt 0 k)
   | .eq x y => equal hs x y
-  | .le x y => atMost hs x y
+  | .le x y => do
+    let (a,h) := normalizeWord x
+    let (b,g) := normalizeWord y
+    return mkApp7 (mkConst ``leOfNorm) (ev x) (ev y) (ev a) (ev b) h g (← leProof hs a b)
   | _ => none
 
 def holdsProof (vc : ArithVC) : Except String E := do

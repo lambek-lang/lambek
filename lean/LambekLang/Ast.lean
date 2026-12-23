@@ -82,7 +82,7 @@ inductive QuotEquiv where
 deriving BEq, Inhabited
 
 inductive SpecDecl where
-  | enumDecl (header : GhostHeader) (ctors : List (String × List GhostTy))
+  | inductiveDecl (header : GhostHeader) (ctors : List (String × List GhostTy))
   | typeAlias (header : GhostHeader) (large : Bool) (body : GhostTy)
   | quot (header : GhostHeader) (base relation : GhostTy) (equiv : QuotEquiv)
   | prop (header : GhostHeader) (params : GhostParams) (large : Bool) (body : GhostExpr)
@@ -140,6 +140,20 @@ inductive Cmd where
   | inspect (e : Expr)
   | arm (binder : Option String)
 deriving BEq, Inhabited
+
+def Cmd.expressions : Cmd → List Expr
+  | .store p i e => [.get p i, e]
+  | .bind _ e | .eval e | .ret (some e) | .test e | .inspect e => [e]
+  | .next es => es
+  | .loop xs => xs.map Prod.snd
+  | .narrow _ e p => [e, .var p]
+  | _ => []
+
+def Cmd.bindings : Cmd → List Binding
+  | .bind b _ | .narrow b .. => [b]
+  | .loop xs => xs.map Prod.fst
+  | .arm (some x) => [(x, none)]
+  | _ => []
 
 inductive Stmt where
   | node (cmd : Cmd) (rail : Rail) (body : List Stmt)

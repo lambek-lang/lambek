@@ -167,12 +167,12 @@ private def arguments (ps : GhostParams) :=
   parens (join (ps.map fun (x, t) => x ++ ": " ++ ghostTy t))
 
 private def specText : SpecDecl → String
-  | .enumDecl h cs =>
+  | .inductiveDecl h cs =>
     let items := cs.map fun (c, fs) =>
       indent 1 ++ c ++ (if fs.isEmpty then "" else parens (join (fs.map ghostTy)))
-    prefixGhost ([headerText "enum" h ++ " {"] ++ items ++ ["}"])
+    prefixGhost ([headerText "inductive" h ++ " {"] ++ items ++ ["}"])
   | .typeAlias h large t =>
-    prefixGhost [headerText (if large then "large type" else "type") h ++ " { " ++ ghostTy t ++ " }"]
+    prefixGhost [headerText (if large then "large alias" else "alias") h ++ " := " ++ ghostTy t]
   | .quot h base rel eq =>
     let eqLines := match eq with
       | .bundle n => [indent 1 ++ "equivalence " ++ n]
@@ -263,7 +263,7 @@ private def rhsType (m : Ast.Module) (env : List (String × Ty)) : Expr → Ty
   | .boolLit _ => .bool
   | .unary "!" _ => .bool
   | .bin op a _ =>
-    if ["==", "!=", "<", "<=", ">", ">="].contains op then .u64 else rhsType m env a
+    if ["==", "!=", "<", "<=", ">", ">="].contains op then .bool else rhsType m env a
   | .get .. | .call "U32" _ => .u32
   | .call "U8" _ => .u8
   | .call "U16" _ => .u16

@@ -13,12 +13,53 @@ private partial def runtimeTy (c : Context) : Ast.Ty → Res Ty
   | .u64 | .idx _ => pure .u64
   | .slice r elem => return .data ("Slice@" ++ r) [← runtimeTy c elem]
   | .named n =>
-    if n.startsWith "Ptr@" then pure (.data n [.u32]) else resolveTy c (.named n [])
+    if n.startsWith "Ptr@" then pure (.data n [.u32]) else throw s!"unknown runtime type {n}"
 
 private def resultTy (c : Context) : List Ast.Ty → Res Ty
   | [] => pure .unit
   | [t] => runtimeTy c t
   | t :: ts => return .prod (← runtimeTy c t) (← resultTy c ts)
+
+private def runtimeCast (n : String) : Option Ty :=
+  [("U8", Ty.u8), ("U16", .u16), ("U32", .u32), ("U64", .u64)].lookup n
+
+private def checkExprBoundary (gs scope : List String) : Ast.Expr → Res Unit
+  | .var x => do
+    if gs.contains x && !scope.contains x then throw s!"ghost reference at runtime: {x}"
+  | .get p i => do
+    for x in [p,i] do
+      if gs.contains x && !scope.contains x then throw s!"ghost reference at runtime: {x}"
+  | .unary _ a => checkExprBoundary gs scope a
+  | .call f args => do
+    if gs.contains f || ((Ty.base f).isSome && (runtimeCast f).isNone) then
+      throw s!"ghost reference at runtime: {f}"
+    for a in args do checkExprBoundary gs scope a
+  | .bin op a b => do
+    if op == "/" || op == "%" then throw s!"unsupported runtime operator {op}"
+    checkExprBoundary gs scope a
+    checkExprBoundary gs scope b
+  | _ => pure ()
+
+private partial def checkBodyBoundary (gs env : List String) (ss : List Ast.Stmt) : Res Unit := do
+  let mut scope := env
+  for .node cmd _ body in ss do
+    for (_, t) in cmd.bindings do
+      if let some ty := t then discard <| runtimeTy {} ty
+    cmd.expressions.forM (checkExprBoundary gs scope)
+    let inner := cmd.bindings.map Prod.fst ++ scope
+    checkBodyBoundary gs inner body
+    if cmd matches .bind .. then scope := inner
+
+/-- Check the runtime projection even when proof checking is disabled. Local
+    runtime binders may shadow ghost values. Types never resolve via ghost scope. -/
+def runtimeBoundary (m : Ast.Module) : Res Unit := do
+  let names := m.specs.flatMap fun
+    | .inductiveDecl h cs => h.name :: cs.map Prod.fst
+    | .typeAlias h .. | .quot h .. | .func h .. | .prop h .. | .proof h .. => [h.name]
+  let gs := names.removeAll (m.funcs.map (·.name))
+  for f in m.funcs do
+    for t in f.params.map Prod.snd ++ f.results do discard <| runtimeTy {} t
+    checkBodyBoundary gs (f.params.map Prod.fst) f.body
 
 private def share (q : Tokens) : Res Tokens := do
   match q with
@@ -117,10 +158,11 @@ private def runtimeExpr (c : Context) (fs : List Ast.FnDecl) : Ast.Expr → Res 
   | .unary "!" _ => pure .bool
   | .unary _ a => runtimeExpr c fs a
   | .bin op a _ =>
+    if op == "/" || op == "%" then throw s!"unsupported runtime operator {op}" else
     if ["<", "<=", ">", ">=", "==", "!="].contains op then pure .bool else runtimeExpr c fs a
   | .call "write_stdout" _ => pure .u64
   | .call n _ => do
-    if let some t := Ty.base n then return t
+    if let some t := runtimeCast n then return t
     let some fn := fs.find? (·.name == n) | throw s!"unknown runtime call {n}"
     resultTy c fn.results
 

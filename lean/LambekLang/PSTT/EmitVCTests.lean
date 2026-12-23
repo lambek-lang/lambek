@@ -34,7 +34,7 @@ private def parSum := r#"## definition seq_sum(xs: Sequence[U64]) -> U64 { xs[0]
 #guard (leanText parSum).contains "def PSTT.Sample.seq_sum"
 #guard (leanText parSum).contains "def PSTT.Sample.par_sum_spec"
 
-private def poly := r#"## type Items[T] { Sequence[T] }
+private def poly := r#"## alias Items[T] := Sequence[T]
 ## definition first[T: Inhabited](xs: Items[T]) -> Option[T] { xs.get?(0) }
 ## proof first_ok[T: Inhabited](xs: Items[T]) {
 ##     ensures first(xs) == xs.get?(0)
@@ -50,9 +50,9 @@ private def poly := r#"## type Items[T] { Sequence[T] }
 #guard (thyText poly).endsWith "  oops\n\nend\n"
 
 private def polyLean := poly.replace "extern isabelle" "extern lean"
-#guard (leanText polyLean).contains "∀ (_T : Type 0) [Nonempty _T],"
+#guard (leanText polyLean).contains "∀ (_T : Type 0) [_inst_T : Nonempty _T],"
 #guard (leanText polyLean).contains "abbrev Alias_Items"
-#guard (leanText polyLean).contains "def PSTT.Sample.first (_T : Type 0) [Nonempty _T]"
+#guard (leanText polyLean).contains "def PSTT.Sample.first (_T : Type 0) (_inst_T : Nonempty _T)"
 #guard (leanText polyLean).contains "(Option _T)"
 
 private def unconstrained := r#"## proof reflexive[T](x: T) {
@@ -76,7 +76,7 @@ private def missingEvidence (dropHeader : Bool) : Bool := Id.run do
 #guard missingEvidence true
 #guard missingEvidence false
 
-private def mixed := r#"## type Index { Nat }
+private def mixed := r#"## alias Index := Nat
 ## definition inc(x: Index) -> Nat { x + 1 }
 ## proposition grows(x: Index) { inc(x) > x }
 ## definition unused(x: Nat) -> Nat { x }
@@ -118,11 +118,11 @@ private def higher := r#"## definition pred(p: Nat -> Proposition) -> Nat -> Pro
 #guard (thyText higher).contains "(% b0::nat. (v_p b0))"
 #guard (thyText higher).contains "((ALL b0::nat. ((v_p b0) = (v_q b0))) --> ((spec_pred v_p) = v_q))"
 
-private def heap := r#"## large type HProp { WorldPerm -> Proposition }
+private def heap := r#"## large alias HProp := WorldPerm -> Proposition
 ## definition sep(p: HProp, q: HProp) -> HProp { fn(w) => p(w) && q(w) }
 ## proof heap_ok(p: HProp) { ensures sep(p, p) == p; extern lean "Heap.ok" }"#
-#guard (leanText heap).contains "import LambekSpec.PCM"
-#guard (leanText heap).contains "LambekSpec.WorldPerm → Prop"
+#guard (leanText heap).contains "def PSTT.Sample.sep (WorldPerm : Type)"
+#guard (leanText heap).contains "WorldPerm → Prop"
 #guard match files (heap.replace "extern lean" "extern isabelle") with
   | .error e => e.contains "HProp"
   | _ => false
@@ -151,7 +151,7 @@ private def nested := r#"## proof nested[T: Inhabited, U: Inhabited](x: T, f: T 
 ##     ensures exists (y: U) y == f(x)
 ##     extern lean "Nest.goal"
 ## }"#
-#guard (leanText nested).contains "∀ (_T : Type 0) [Nonempty _T] (_U : Type 0) [Nonempty _U],"
+#guard (leanText nested).contains "∀ (_T : Type 0) [_inst_T : Nonempty _T] (_U : Type 0) [_inst_U : Nonempty _U],"
 #guard (leanText nested).contains "(∃ (_b2 : _U), (_b2 = (_b1 _b0)))"
 #guard (thyText (nested.replace "extern lean" "extern isabelle")).contains "(EX b2::'tU. (b2 = (b1 b0)))"
 
@@ -178,9 +178,9 @@ private def lists := r#"## definition edit(xs: Sequence[U8]) -> Sequence[U8] { a
 ##     extern lean "Seq.ok"
 ## }"#
 private def listsHOL := lists.replace "extern lean" "extern isabelle"
-#guard (leanText lists).contains "List.set (List.append (List.take"
+#guard (leanText lists).contains "@List.set.{0} @UInt8 (@List.append.{0} @UInt8 (@List.take"
 #guard (leanText lists).contains "List.take ((3 : Nat) - (1 : Nat)) (List.drop"
-#guard (leanText lists).contains "if (PSTT.Sample.fits _v_i) then"
+#guard (leanText lists).contains "@PSTT.Sample.fits _v_i"
 #guard (thyText listsHOL).contains "list_update ((take (2 :: nat) v_xs) @ (drop"
 #guard (thyText listsHOL).contains "let xs = (spec_edit v_xs); i = v_i in if i < length xs then xs ! i else 0"
 
@@ -191,10 +191,10 @@ private def flags := r#"## definition flags(x: Bool) -> Bool { true && !x }
 ##     ensures (k << 1) >= 0
 ##     extern lean "Test.foo"
 ## }"#
-#guard (leanText flags).contains "((true : Bool) && (!_v_x))"
+#guard (leanText flags).contains "@Bool.and @Bool.true (@Bool.not _v_x)"
 #guard (thyText (flags.replace "extern lean" "extern isabelle")).contains "((True :: bool) & (~ v_x))"
 
-private def color := r#"## enum Color { Black, ColorRB(U8, U8) }
+private def color := r#"## inductive Color { Black, ColorRB(U8, U8) }
 ## proof rgb(r: U8, b: U8) { ensures ColorRB(r, b) == ColorRB(r, b); extern lean "Color.ok" }"#
 private def emptyEnum : List EnumSig := [⟨"Zero", []⟩]
 #guard (checked color >>= emitLeanVC).toOption.any
@@ -218,5 +218,12 @@ private def shadow := r#"## proposition other_stmt() { true }
 #guard (files "").toOption == some (none, none)
 #guard (files "## proposition ok() { true }\n## proof local_ok() { ensures true; show true by decide }").toOption == some (none, none)
 #guard (files (parSum.replace "ParSumCert.par_sum_ok" "bad*)end")).toOption.isNone
+
+private def matchGoal := r#"## proof head(xs: Sequence[Nat]) {
+##   ensures (match xs { case nil => 0 case cons(h, t) => h }) == 0
+##   extern lean "Sample.head"
+## }"#
+#guard (leanText matchGoal).contains "List.cons _b2 _b1 => _b2"
+#guard (thyText (matchGoal.replace "extern lean" "extern isabelle")).contains "Cons b2 b1 => b2"
 
 end LambekLang.PSTT.EmitVCTests

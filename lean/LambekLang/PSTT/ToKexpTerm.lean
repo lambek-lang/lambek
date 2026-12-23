@@ -30,7 +30,7 @@ structure Env where
   extra : List (String × List E) := []
   recTarget : Option RecTarget := none
 
-def declName (e : Env) (s : String) := Name.str (.str `PSTT e.ctx.globals.pkg) s
+def declName (e : Env) (s : String) := Name.str (`PSTT ++ e.ctx.globals.pkg.toName) s
 def extraArgs (e : Env) (n : String) := (e.extra.lookup n).getD []
 def ref (e : Env) (n : String) := mkAppN (c (declName e n)) (extraArgs e n).toArray
 def ctorName (e : Env) (n k : String) := (declName e n).str ("C_" ++ k)
@@ -374,6 +374,9 @@ def term (e : Env) := compile e 1024
 /-- Compile a structurally recursive `CheckedSpec` directly to `Nat.rec`/`List.rec`/etc.
     at `PolicyFloor.none` by generalizing non-recursive parameters into the motive. -/
 def compileRecSpec (e : Env) (d : CheckedSpec) (recIdx : Nat) : Res E := do
+  let ts := d.header.typeParams.map fun (x, _) => Ty.tvar x
+  unless (← structuralParam e.ctx d.header.name ts d.params d.body) == recIdx do
+    throw "invalid decreasing parameter"
   let some (recName, recTy) := d.params[recIdx]? | throw "invalid recParam"
   let otherParams := (d.params.zipIdx).filterMap fun (p, i) => if i == recIdx then none else some p
   let retE := ty e (asTy d.result)

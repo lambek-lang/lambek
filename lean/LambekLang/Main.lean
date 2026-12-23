@@ -36,31 +36,6 @@ private def planText (plan : Plan) : String :=
     let steps := if path.isEmpty then "-" else String.intercalate "," (path.map toString)
     s!"{id} {steps} {arm}\n")
 
--- Snapshot inference skips some runtime expressions. Check references under lexical binders.
-private partial def ghostRef (gs env : List String) : Ast.Expr → Bool
-  | .var x => gs.contains x && !env.contains x
-  | .get p i => ghostRef gs env (.var p) || ghostRef gs env (.var i)
-  | .unary _ a => ghostRef gs env a
-  | .call f args => gs.contains f || args.any (ghostRef gs env)
-  | .bin _ a b => ghostRef gs env a || ghostRef gs env b
-  | _ => false
-
-private partial def leaks (gs env : List String) (ss : List Ast.Stmt) : Bool := Id.run do
-  let mut scope := env
-  for .node cmd _ body in ss do
-    let (es, locals) : List Ast.Expr × List String := match cmd with
-      | .bind (x, _) e => ([e], [x])
-      | .store p i e => ([.get p i, e], [])
-      | .eval e | .ret (some e) | .test e | .inspect e => ([e], [])
-      | .next es => (es, [])
-      | .loop xs => (xs.map Prod.snd, xs.map (·.1.1))
-      | .narrow (x, _) e p => ([e, .var p], [x])
-      | .arm (some x) => ([], [x])
-      | _ => ([], [])
-    if es.any (ghostRef gs scope) || leaks gs (locals ++ scope) body then return true
-    if cmd matches .bind .. then scope := locals ++ scope
-  return false
-
 private def distinctPaths (inputs outputs : List String) : IO Unit := do
   let keys ← (inputs ++ outputs).mapM fun s => do
     let p := System.FilePath.mk s
@@ -92,6 +67,7 @@ def main (args : List String) : IO Unit := do
       (fmt.isSome && (plan.isSome || emit.isSome)) then throw (IO.userError usage)
   let src ← IO.FS.readFile file
   let m ← IO.ofExcept (parse src (file.endsWith ".lbkc"))
+  IO.ofExcept (PSTT.Check.runtimeBoundary m)
   if file.endsWith ".lbkc" && (← IO.ofExcept (parse (formatExpand m))) != m then
     throw (IO.userError "expected explicit types and rails in .lbkc")
   if (opts.lookup "--check-erasure").isSome then
@@ -103,10 +79,6 @@ def main (args : List String) : IO Unit := do
   let mut certified := none
   if (opts.lookup "--check-spec").isSome || kexp.isSome || vc.isSome || dead.isSome then
     let checked ← IO.ofExcept (PSTT.checkModule m >>= PSTT.Discharger.dischargeModule)
-    let gs := (checked.specs.map (·.header.name) ++ checked.proofs.map (·.header.name) ++
-               checked.quots.map (·.header.name)).removeAll (m.funcs.map (·.name))
-    if m.funcs.any (fun f => leaks gs (f.params.map Prod.fst) f.body) then
-      throw (IO.userError "ghost reference at runtime")
     let funcAudit ← IO.ofExcept (PSTT.FuncVC.verifyModule m checked)
     let pending := checked.proofs.countP (·.pending) + funcAudit.pending
     if kexp.isSome && importFiles.isEmpty && pending != 0 then

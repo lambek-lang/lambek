@@ -285,6 +285,11 @@ private def intWidthOf : Ast.Ty → M IntWidth
   | .u64 | .bool => pure .u64
   | t => throw s!"expected integer scalar, got {repr t}"
 
+private def comparison (w : IntWidth) (k : AluOp) (x y : Nat) (name : String) : M Value := do
+  if w == .u64 then return ⟨.bool, ← pureOp (.alu k) [x,y] name⟩
+  let bit ← pureOp (.alu k) [x,y]
+  return ⟨.bool, ← pureOp .toWord [bit] name⟩
+
 private partial def eval (e : Ast.Expr) (name := "") : M Value := do
   match e with
   | .var x => lookup x
@@ -296,22 +301,24 @@ private partial def eval (e : Ast.Expr) (name := "") : M Value := do
     let x ← eval a
     let w ← intWidthOf x.ty
     let z ← pureOp (.const w 0) []
-    return ⟨x.ty, ← pureOp (.alu .eq) [x.reg, z] name⟩
+    comparison w .eq x.reg z name
   | .unary op _ => throw s!"unsupported unary operator {op}"
-  | .bin ">" a b => eval (.bin "<" b a) name
-  | .bin ">=" a b => eval (.bin "<=" b a) name
-  | .bin "!=" a b =>
-    let eq ← eval (.bin "==" a b)
-    let w ← intWidthOf eq.ty
-    let z ← pureOp (.const w 0) []
-    return ⟨eq.ty, ← pureOp (.alu .eq) [eq.reg, z] name⟩
+  | .bin "!=" a b => eval (.unary "!" (.bin "==" a b)) name
   | .bin op a b =>
-    let k ← alu op
+    let swap := op == ">" || op == ">="
+    let k ← alu (if op == ">" then "<" else if op == ">=" then "<=" else op)
+    let cmp := k == .eq || k == .lt || k == .le
     if (← get).opt then
       if let (.lit x,.lit y) := (a,b) then
-        return ⟨.u64, ← pureOp (.const .u64 (evalAluOp k .u64 x.toUInt64 y.toUInt64)) [] name⟩
-    let x ← eval a; let y ← eval b
-    unless x.ty == y.ty && [.u8,.u16,.u32,.u64].contains x.ty do throw "expected like-width integers"
+        let (x,y) := if swap then (y,x) else (x,y)
+        let v := evalAluOp k .u64 x.toUInt64 y.toUInt64
+        return ⟨if cmp then .bool else .u64, ← pureOp (.const .u64 v) [] name⟩
+    let x ← eval a
+    let y ← eval b
+    unless x.ty == y.ty && ([.u8,.u16,.u32,.u64].contains x.ty || (x.ty == .bool && k == .eq)) do
+      throw "expected like-width integers or Bool equality"
+    let (x,y) := if swap then (y,x) else (x,y)
+    if cmp then return ← comparison (← intWidthOf x.ty) k x.reg y.reg name
     return ⟨x.ty, ← pureOp (.alu k) [x.reg,y.reg] name⟩
   | .call "U64" [a] => return ⟨.u64, ← pureOp .toWord [(← eval a).reg] name⟩
   | .call "U32" [a] => return ⟨.u32, ← pureOp (.unop (.trunc .u32)) [(← eval a).reg] name⟩
@@ -424,7 +431,10 @@ private partial def statements (xs : List Ast.Stmt) : M Tree := do
         let d ← vr i.1
         idx := some (i,Value.mk (.idx p) d)
         pure (NarrowCond.brLt v.reg n d)
-      | .test (.bin "==" e (.lit 0)) => do pure (.brNz (← eval e).reg (← vr))
+      | .test (.bin "==" e (.lit 0)) => do
+        let v ← eval e
+        unless v.ty == .u64 do throw "expected like-width integers"
+        pure (.brNz v.reg (← vr))
       | .test e => do pure (.brSwitch (← eval e).reg 1)
       | _ => throw "expected test"
     let fs ← takeFrames

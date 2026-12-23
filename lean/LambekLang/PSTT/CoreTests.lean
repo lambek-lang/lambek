@@ -31,12 +31,12 @@ private def forest := "## proposition ValidForest(xs: Sequence[U32]) {
 ## }"
 #guard ok forest
 
-#guard ok "## large type HProp { WorldPerm -> Proposition }
+#guard ok "## large alias HProp := WorldPerm -> Proposition
 ## definition sep(p: HProp, q: HProp) -> HProp { fn(w) => p(w) && q(w) }
 ## large proposition Same(p: HProp, q: HProp) { p == q }
 ## proof self(p: HProp) { ensures Same(p, p); show p == p by reflexivity }"
--- `## type` rejects LargeType bodies; `## large type` is required.
-#guard bad "## type HProp { WorldPerm -> Proposition }"
+-- `## alias` rejects LargeType bodies; `## large alias` is required.
+#guard bad "## alias HProp := WorldPerm -> Proposition"
 #guard ok "## definition id[T: Type](x: T) -> T { x }
 ## proof eq[T](x: T) { ensures id(x) == x; show id(x) == x by unfold id }
 ## proof useEq(n: Nat) { ensures n == n; show n == n by eq(n) }"
@@ -112,8 +112,8 @@ private def forest := "## proposition ValidForest(xs: Sequence[U32]) {
 ##     case false, Some(y) => show false == false by reflexivity
 ##   }
 ## }"
--- First-class ## enum inside Ast.Module (no external EnumSig parameter needed!).
-#guard ok "## enum Color { Red, Blue(Nat) }
+-- First-class ## inductive inside Ast.Module (no external EnumSig parameter needed!).
+#guard ok "## inductive Color { Red, Blue(Nat) }
 ## proof color(x: Color) {
 ##   ensures x == x
 ##   match x {
@@ -199,11 +199,11 @@ fn f(p: Slice@c[U32], n: U64) -> U64 { # m: Memory@c[Unique; U32] -> m
 -- Predicativity, formation, and absence of implicit conversions.
 #guard bad "## proposition impred() { forall (P: Proposition) P }"
 #guard bad "## proposition impred() { exists (P: Proposition) P }"
-#guard bad "## type Bad { Sequence[Proposition] }"
-#guard bad "## large type HProp { WorldPerm -> Proposition }
-## type Bad { Option[HProp] }"
-#guard bad "## type Bad { Proposition -> Nat }"
-#guard bad "## type Bad { Option[Nat -> Proposition] }"
+#guard bad "## alias Bad := Sequence[Proposition]"
+#guard bad "## large alias HProp := WorldPerm -> Proposition
+## alias Bad := Option[HProp]"
+#guard bad "## alias Bad := Proposition -> Nat"
+#guard bad "## alias Bad := Option[Nat -> Proposition]"
 #guard bad "## proposition bad[T: LargeType](x: T) { true }"
 #guard bad "## definition id[T](x: T) -> T { x }
 ## definition bad(x: Proposition) -> Proposition { id(x) }"

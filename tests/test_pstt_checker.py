@@ -33,12 +33,15 @@ AUTO = """## proof halve(i: Nat, n: Nat) {
 ##     show i / 2 < n by auto
 ## }
 """
-PURE = """## enum Color {
+PURE = """## inductive Color {
 ##     Red,
 ##     Blue(Nat)
 ## }
 ## definition first[T](xs: Sequence[T]) -> Option[T] {
 ##     xs.get?(0)
+## }
+## definition countdown(n: Nat, a: Nat) -> Nat {
+##     match n { case 0 => a case succ(k) => countdown(k, a + 1) }
 ## }
 ## definition sum_nat(xs: Sequence[Nat]) -> Nat {
 ##     match xs {
@@ -181,7 +184,7 @@ def erasure(work):
                 run(LANG, path, "--check-spec", "--fmt", mode, "-o", formatted)
                 if path == ghost:
                     text = formatted.read_text()
-                    require(all(s in text for s in ("## enum Color", "## proof seqInd", "old(")),
+                    require(all(s in text for s in ("## inductive Color", "## proof seqInd", "old(")),
                             f"{mode} dropped ghost declarations")
             for fmt, expected in refs.items():
                 actual = run(LANG, formatted, "--check-spec", "--check-erasure", "--emit", fmt)
@@ -323,8 +326,8 @@ def rejection_cases():
     for sort in ("LargeType", "Proposition"):
         yield f"parameter over {sort}", f"## proposition bad[T: {sort}](x: T) {{ true }}", "only Type parameters"
     for container in ("Option", "Sequence"):
-        yield f"{container}[Proposition]", f"## type Bad {{ {container}[Proposition] }}", "non-Type argument"
-    yield "small type HProp", "## type HProp { WorldPerm -> Proposition }", "large type"
+        yield f"{container}[Proposition]", f"## alias Bad := {container}[Proposition]", "non-Type argument"
+    yield "small type HProp", "## alias HProp := WorldPerm -> Proposition", "large type"
     yield "LargeProposition as Proposition", """## large proposition Large() { forall (P: Proposition) P }
 ## proposition small(p: Proposition) { p }
 ## proposition bad() { small(Large()) }""", sort_error
@@ -359,6 +362,84 @@ fn main() -> U64 { return secret }""", "ghost reference"
     yield "false strict order", "## proof bad(n: Nat) { ensures n < n; show n < n by auto }", auto_error
     yield "shift breaks bound", AUTO.replace("i / 2", "(i << 1)"), auto_error
     yield "Isabelle without Inhabited", HOL.replace(": Inhabited", ""), "Isabelle requires Inhabited"
+
+
+def runtime_cases(work):
+    tool = BIN / "lambek"
+    scalars = ROOT / "examples/scalars/scalars.lbk"
+    expanded = work / "scalars.lbkc"
+    run(LANG, scalars, "--fmt", "expand", "-o", expanded)
+    require("smaller: Bool" in expanded.read_text(), "lost comparison type")
+    for mode in ("--opt", "--no-opt"):
+        ir = work / "scalars.lirt"
+        opts = ["--opt"] if mode == "--opt" else []
+        run(LANG, expanded, "--check-spec", "--emit", "lirt", "-o", ir, *opts)
+        require(ir.read_text().count("to-word") >= 4, "missing sub-word widening")
+        run(tool, "verify", ir)
+        exe = work / "scalars"
+        run(tool, "build", "--lbk", scalars, "--check-spec", mode, "-o", exe)
+        run(exe)
+        yield False, f"scalar lowering, verification and execution {mode}"
+
+    for op, yes, no in [("<", "x < y", "y <= x"), ("<=", "x <= y", "y < x"),
+                        (">", "y < x", "x <= y"), (">=", "y <= x", "x < y"),
+                        ("==", "x == y", "x != y"), ("!=", "x != y", "x == y")]:
+        body = f"""fn yes(x: U64, y: U64) -> U64 {{
+    ## requires {yes}
+    return 1
+}}
+fn no(x: U64, y: U64) -> U64 {{
+    ## requires {no}
+    return 0
+}}
+fn cmp(x: U64, y: U64) -> U64 {{
+    b := x {op} y
+    if b {{ return yes(x, y) }} else {{ return no(x, y) }}
+}}"""
+        run(LANG, source(work, "cmp", body), "--check-spec")
+        yield False, f"value comparison {op} preserves both branches"
+
+    ghosts = """## alias Word := U64
+## inductive Color { Red, Blue(U64) }
+## quotient Class { base Nat; by Eq; equivalence eq_is_equiv }
+## definition secret() -> U64 { 42 }
+## proposition holds() { true }
+## proof trivial() { ensures true; show true by decide }
+"""
+    for decl in ["fn main(x: Word) -> U64 { return x }", "fn main() -> Color { return 0 }",
+                 "fn main() -> U64 {\n x: Word := 1\n return x\n}",
+                 "fn main(x: Slice@c[Color]) -> U64 { return 0 }"]:
+        path = source(work, "type_leak", ghosts + decl)
+        run(LANG, path, "--check-spec", reject="unknown runtime type")
+        run(tool, "build", "--lbk", path, "-o", work / "bad", reject="unknown runtime type")
+        yield True, "ghost type in " + decl.splitlines()[0]
+    for expr in ["Red", "Blue(0)", "secret()", "holds()", "trivial()", "Word(3)", "Class(0)",
+                 "Nat(0)", "Int(0)", "WorldPerm(0)", "PoolMap(0)", "Proposition(0)"]:
+        path = source(work, "leak", ghosts + f"fn main() -> U64 {{ return {expr} }}")
+        run(LANG, path, "--check-spec", reject="ghost reference")
+        run(tool, "build", "--lbk", path, "--check-spec", "-o", work / "bad", reject="ghost reference")
+        yield True, f"runtime leak {expr} in both CLIs"
+    for label, body, error in [
+        ("fallthrough", "fn f() { x := 0 }", "expected return"),
+        ("missing else", "fn f(x: Bool) { if x { return } }", "expected return"),
+        ("after return", "fn f() {\n return\n return\n}", "statement after terminator"),
+        ("after loop", "fn f() {\n for x := 0 { return }\n return\n}", "statement after terminator"),
+        ("after continue", "fn f() { for x := 0 {\n continue(x)\n return\n} }", "statement after terminator"),
+        ("self call", "fn f() -> U64 {\n ## ensures false\n return f()\n}", "runtime recursion"),
+        ("cycle", "fn f() -> U64 { return g() }\nfn g() -> U64 { return f() }", "runtime recursion"),
+        ("width", "fn f(x: U8) -> U8 { return x + 1 }", "like-width"),
+        ("condition width", "fn f(x: U8) { if x == 0 { return } else { return } }", "like-width"),
+        ("division", "fn f() -> U64 { return 3 / 2 }", "unsupported runtime operator"),
+        ("remainder", "fn f() -> U64 { return 3 % 2 }", "unsupported runtime operator"),
+        ("wrapped recursion", """## definition f(n: Nat) -> Nat {
+##   1 + (match n { case 0 => 0 case succ(k) => f(k) })
+## }""", "structurally decrease"),
+        ("nested descent", """## definition f(n: Nat) -> Nat {
+##   match n { case 0 => 0 case succ(k) => match k { case 0 => 0 case succ(j) => f(j) } }
+## }""", "structurally decrease"),
+    ]:
+        run(LANG, source(work, "invalid", body), "--check-spec", reject=error)
+        yield True, label
 
 
 def invalid_flags(work):
@@ -401,6 +482,7 @@ def invalid_flags(work):
 def cases(work):
     for label in erasure(work):
         yield False, label
+    yield from runtime_cases(work)
     yield from certificates(work)
     yield from obligations(work)
     for label, body, diagnostic in rejection_cases():

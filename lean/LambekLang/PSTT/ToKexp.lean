@@ -9,7 +9,7 @@ private def flags : PolicyFloor → UInt32
   | .constructive => policyConstructive
   | .std => policyStdAxioms
 
-private def root (g : CheckedModule) (h : Ast.GhostHeader) : Res Context := do
+def root (g : CheckedModule) (h : Ast.GhostHeader) : Res Context := do
   let mut ctx : Context := { globals := g }
   for (x, b) in h.typeParams do
     if ctx.tvars.contains x || !(b.isNone || b == some "Type" || b == some "Inhabited") then
@@ -18,7 +18,7 @@ private def root (g : CheckedModule) (h : Ast.GhostHeader) : Res Context := do
     if b == some "Inhabited" then ctx := { ctx with inhabited := ctx.inhabited ++ [x] }
   return ctx
 
-private def parameters (h : Ast.GhostHeader) : List (E × E) :=
+def parameters (h : Ast.GhostHeader) : List (E × E) :=
   h.typeParams.flatMap fun (x, b) =>
     let param := (tv x, mkSort Level.one)
     if b == some "Inhabited" then [param, (inst x, mkApp (one `Nonempty) (tv x))] else [param]
@@ -28,10 +28,11 @@ private def bindType (args : List (E × E)) (t : E) :=
 
 private def types (xs : List E) := xs.map fun x => (x, mkSort Level.one)
 
+def usedCarriers (es : List E) := carriers.filter fun x => es.any (·.containsFVar x.fvarId!)
+
 private def issue (e : Env) (h : Ast.GhostHeader) (args : List (E × E)) (t v : E)
     (thm : Bool) : Emit Env := do
-  let xs := carriers.filter fun x => #[t, v].any (·.containsFVar x.fvarId!) ||
-    args.any (fun (_, u) => u.containsFVar x.fvarId!)
+  let xs := usedCarriers (t :: v :: args.map Prod.snd)
   let bs := types xs ++ parameters h ++ args
   declare (declName e h.name) (bindType bs t) (bs.foldr (fun (x, u) b => lam x u b) v) thm
   return { e with extra := (h.name, xs) :: e.extra }
@@ -45,13 +46,15 @@ private def enumDecl (e : Env) (d : EnumSig) : Emit Env := do
       checkTy e.ctx t
       unless t.sortOf == .type do throw "invalid enum field"
     fields := fields.push (n, ts.map (ty e))
-  let xs := carriers.filter fun x => fields.any fun (_, ts) => ts.any (·.containsFVar x.fvarId!)
+  let xs := usedCarriers (fields.toList.flatMap Prod.snd)
   let args := types xs
   let name := declName e d.name
   let result := mkAppN (c name) xs.toArray
   let mut ctors := #[]
   for (n, ts) in fields do
-    let t := bindType args (ts.foldr arr result)
+    -- Lean quantifies inductive parameters implicitly on constructors.
+    let t := args.foldr (fun (x,u) v => mkForall .anonymous .implicit u (v.abstract #[x]))
+      (ts.foldr arr result)
     ctors := ctors.push (← nameId (ctorName e d.name n), ← encode t)
   let info : InductType := ⟨← nameId name, ← encode (bindType args (mkSort Level.one)), ctors⟩
   modify (·.addInduct info #[] xs.length.toUInt32)
@@ -64,7 +67,7 @@ private def quotDecl (e : Env) (q : QuotDecl) : Emit Env := do
   let inner := { e with ctx }
   let u := ty inner q.base
   let relE ← quotRelExpr inner q sub
-  let xs := carriers.filter fun x => #[u, relE].any (·.containsFVar x.fvarId!)
+  let xs := usedCarriers [u, relE]
   let bs := types xs ++ parameters q.header
   let qName := declName e q.header.name
   declare qName (bindType bs (mkSort Level.one))
@@ -74,7 +77,7 @@ private def quotDecl (e : Env) (q : QuotDecl) : Emit Env := do
     (bs.foldr (fun (x, dom) b => lam x dom b) (mkApp2 (one `Quot.mk) u relE)) false
   return ⟨{ globals := { g with quots := g.quots ++ [q] } }, (q.header.name, xs) :: e.extra, none⟩
 
-private def specDecl (e : Env) (d : CheckedSpec) : Emit Env := do
+def specExpr (e : Env) (d : CheckedSpec) : Res E := do
   let g := e.ctx.globals
   match d.kind, d.result with
   | .func, .val _ | .prop, .val .prop | .largeProp, .large => pure ()
@@ -85,10 +88,14 @@ private def specDecl (e : Env) (d : CheckedSpec) : Emit Env := do
   let checkGlobals := if d.recParam.isSome then { g with specs := g.specs ++ [d] } else g
   Check.checkTerm { ctx with globals := checkGlobals } [] d.body
   d.body.require d.result
-  let args := d.params.map fun (x, t) => (localVar x, ty e t)
-  let body ← match d.recParam with
+  match d.recParam with
     | none => term { e with ctx } d.body
     | some idx => compileRecSpec { e with ctx := { ctx with globals := checkGlobals } } d idx
+
+private def specDecl (e : Env) (d : CheckedSpec) : Emit Env := do
+  let g := e.ctx.globals
+  let args := d.params.map fun (x, t) => (localVar x, ty e t)
+  let body ← specExpr e d
   let next ← issue e d.header args (ty e (asTy d.result)) body false
   return { next with ctx := { globals := { g with specs := g.specs ++ [d] } } }
 
@@ -102,8 +109,10 @@ private def proofDecl (e : Env) (d : CheckedProof) (importedSyms : List String) 
     unless importedSyms.contains sym do throw s!"unclosed proof {d.header.name} (missing imported {sym})"
     let extName := sym.toName
     let typeArgsArr := (parameters d.header).map Prod.fst |>.toArray
-    let body := mkAppN (c extName) typeArgsArr
-    let next ← issue e d.header [] (← term inner d.statement) body true
+    let statement ← term inner d.statement
+    let xs := usedCarriers [statement]
+    let body := mkAppN (c extName) (xs.toArray ++ typeArgsArr)
+    let next ← issue e d.header [] statement body true
     let globals := { g with proofs := g.proofs ++ [{ d with pending := false }] }
     return ({ next with ctx := { globals } }, .std)
   if d.pending then throw s!"unclosed proof {d.header.name}"
@@ -228,31 +237,51 @@ private def readName (src : LambekStd.RoBytes) (sec : LambekKernel.KexpParse.Sec
       else ""
     if p.isEmpty then part else p ++ "." ++ part
 
-private def collectDeclaredNames (data : ByteArray) : Except String (List String) := do
+/-- Use the same anonymous binder encoding as MfInitRoots and encode.
+    Definition heights are elaborator hints, not part of the type or value.
+    Canonicalize them only for this module's generated regular definitions.
+    The merger interns the resulting DAG, including all universe arguments,
+    de Bruijn indices, binder flags and inductive signatures. addDecl skips
+    only identical records. register rejects every other name collision. -/
+private def canonicalImport (m : CheckedModule) (data : ByteArray) :
+    Except String (ByteArray × List String) := do
   let src := LambekStd.RoBytes.ofByteArray data
   let some sec := LambekKernel.KexpParse.sections src (verifyDigest := true)
     | throw "invalid imported KEXP header or digest"
   unless (LambekKernel.KexpParse.parseKexpTrusted src).isSome do
     throw "invalid imported KEXP tables"
+  let defs := m.specs.map (·.header.name) ++ m.quots.flatMap fun q =>
+    [q.header.name, q.header.name ++ ".mk"]
+  let names := defs.map fun n => s!"PSTT.{m.pkg}.{n}"
   let mut out := #[]
+  let mut bytes := data
+  for i in [:sec.ne.toNat] do
+    let pos := sec.exprs + exprRecSize.toUInt64 * i.toUInt64
+    let tag := src.readU32LE pos
+    if tag == ExprTag.lam || tag == ExprTag.forallE || tag == ExprTag.letE then
+      for j in [4:8] do bytes := bytes.set! (pos.toNat + j) 0
   for i in [:sec.nd.toNat] do
     let pos := sec.decls + declRecSize.toUInt64 * i.toUInt64
-    let nameId := src.readU32LE (pos + 4)
-    out := out.push (readName src sec 64 nameId)
-  return out.toList
+    let n := readName src sec 64 (src.readU32LE (pos + 4))
+    out := out.push n
+    if names.contains n && src.readU32LE pos == DeclKind.defn &&
+        src.readU32LE (pos + 24) == (hintRegular ||| (safetySafe <<< safetyShift)) then
+      for v in LambekStd.putLeU32 1, j in [28:32] do bytes := bytes.set! (pos.toNat + j) v
+  let digest := LambekStd.putLeU64 (fnv1a64 bytes headerSize)
+  for v in digest, i in [Header.sliceHash:Header.parentHash] do bytes := bytes.set! i v
+  return (bytes, out.toList)
 
 /-- Close external proofs by linking one or more externally compiled `.kexp` files
     into the standalone bundle. LambekKernel re-verifies all imported proofs and types. -/
 def emitStandaloneWithImports (baseKexp : ByteArray) (imports : List ByteArray) (m : CheckedModule) :
     Except String (ByteArray × PolicyFloor) := do
   if imports.isEmpty then return ← emitStandalone baseKexp m
-  let mut syms : List String := []
-  for imp in imports do
-    syms := syms ++ (← collectDeclaredNames imp)
+  let linked ← imports.mapM (canonicalImport m)
+  let syms := linked.flatMap Prod.snd
   let (delta, floor) ← emitDeltaCore m syms
   let pol := flags floor
   let mut acc := baseKexp
-  for imp in imports do
+  for (imp, _) in linked do
     acc ← mergeKexp acc imp pol
   acc ← mergeKexp acc delta pol
   return (acc, floor)

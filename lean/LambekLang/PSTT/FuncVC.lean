@@ -272,6 +272,29 @@ private def matchCallCaps (callee : Ast.FnDecl) (calleeCF : CheckedFunc)
         remainingCaller := rest
   return mapping
 
+private def isTrue (v : Term) := eqn v (.mk (.ctor "true") (.val .bool) [])
+
+private def comparisonFacts (op : String) (x y : Term) : Res (PropExpr × PropExpr) := do
+  let t ← x.ty
+  unless t == (← y.ty) && (isUnsignedWord t || (t == .bool && ["==","!="].contains op)) do
+    throw "expected like-width integers or Bool equality"
+  let nx := toNatTerm x
+  let ny := toNatTerm y
+  match op with
+  | "<"  => return (form "<" nx ny, form "<=" ny nx)
+  | "<=" => return (form "<=" nx ny, form "<" ny nx)
+  | ">"  => return (form "<" ny nx, form "<=" nx ny)
+  | ">=" => return (form "<=" ny nx, form "<" nx ny)
+  | "==" => return (eqn x y, neg (eqn x y))
+  | "!=" => return (neg (eqn x y), eqn x y)
+  | _ => throw s!"expected comparison, got {op}"
+
+private def comparisonValue (facts : PropExpr × PropExpr) : M Term := do
+  let b ← bindFreshVar "cmp" .bool
+  assumeFresh "cmp_then" (form "->" (isTrue b) facts.1)
+  assumeFresh "cmp_else" (form "->" (neg (isTrue b)) facts.2)
+  return b
+
 mutual
 private partial def evalExpr (e : Ast.Expr) (railCaps : Ast.Tokens := []) : M Term := do
   match e with
@@ -294,24 +317,22 @@ private partial def evalExpr (e : Ast.Expr) (railCaps : Ast.Tokens := []) : M Te
     pure (Term.prim "index" (.val elemTy) [seqTerm, toNatTerm idxTerm])
   | .unary "!" a =>
     let v ← evalExpr a
-    pure (Term.prim "!" (.val .bool) [v])
+    let t ← liftM v.ty
+    if t == .bool then return Term.prim "!" (.val .bool) [v]
+    comparisonValue (← liftM (comparisonFacts "==" v (wordLit t 0)))
   | .unary op _ =>
     let s ← get
     throw s!"{s.fn.name}: unsupported unary op {op}"
   | .bin op a b =>
     let x ← evalExpr a
     let y ← evalExpr b
-    if ["+", "-", "*", "/", "%", ">>", "<<"].contains op then
-      let tx ← liftM x.ty
-      let y' ← match b with
-        | .lit n => pure (wordLit tx n)
-        | _ => pure y
-      pure (Term.prim op (.val tx) [x, y'])
-    else if ["<", "<=", ">", ">=", "==", "!="].contains op then
-      bindFreshVar "cmp" .bool
-    else
-      -- Bitwise `&`, `|`, `^`: abstract conservatively as a fresh value of the same width.
-      bindFreshVar "bit" (← liftM x.ty)
+    if ["<", "<=", ">", ">=", "==", "!="].contains op then
+      return ← comparisonValue (← liftM (comparisonFacts op x y))
+    let tx ← liftM x.ty
+    unless isUnsignedWord tx && tx == (← liftM y.ty) do throw "expected like-width integers"
+    if ["+", "-", "*", ">>", "<<"].contains op then return Term.prim op (.val tx) [x, y]
+    if ["&", "|", "^"].contains op then return ← bindFreshVar "bit" tx
+    throw s!"unsupported runtime operator {op}"
   | .call "U64" [a] => castWordTerm "U64" .u64 (← evalExpr a)
   | .call "U32" [a] => castWordTerm "U32" .u32 (← evalExpr a)
   | .call "U16" [a] => castWordTerm "U16" .u16 (← evalExpr a)
@@ -379,33 +400,18 @@ private partial def evalCond : Ast.Expr → M (PropExpr × PropExpr)
     return (f, t)
   | .boolLit true => return (truth true, truth false)
   | .boolLit false => return (truth false, truth true)
-  | .bin op a b => do
-    let x ← evalExpr a
-    let tx ← liftM x.ty
-    let y ← match b with
-      | .lit n => pure (wordLit tx n)
-      | _ => evalExpr b
-    let nx := toNatTerm x
-    let ny := toNatTerm y
-    match op with
-    | "<"  => return (form "<" nx ny, form "<=" ny nx)
-    | "<=" => return (form "<=" nx ny, form "<" ny nx)
-    | ">"  => return (form "<" ny nx, form "<=" nx ny)
-    | ">=" => return (form "<=" ny nx, form "<" nx ny)
-    | "==" => return (eqn x y, neg (eqn x y))
-    | "!=" => return (neg (eqn x y), eqn x y)
-    | _ =>
-      let b ← bindFreshVar "cond" .bool
-      let p := eqn b (.mk (.ctor "true") (.val .bool) [])
-      return (p, neg p)
   | e => do
+    if let .bin op a b := e then
+      if ["<", "<=", ">", ">=", "==", "!="].contains op then
+        let x ← evalExpr a
+        let y ← evalExpr b
+        return ← liftM (comparisonFacts op x y)
     let v ← evalExpr e
     let tv ← liftM v.ty
-    if tv == .bool then
-      let p := eqn v (.mk (.ctor "true") (.val .bool) [])
-      return (p, neg p)
-    let p := neg (eqn v (wordLit tv 0))
-    return (p, eqn v (wordLit tv 0))
+    if tv == .bool then return (isTrue v, neg (isTrue v))
+    unless tv == .u64 do throw "expected Bool or U64 condition"
+    let p := eqn v (wordLit tv 0)
+    return (neg p, p)
 
 private def lookupSiteAnns (cf : CheckedFunc) (path : List Nat) : List CheckedAnnotation :=
   (cf.sites.filter (·.path == path)).map (·.annotation)
@@ -447,8 +453,12 @@ private partial def stmtsMutateCap (astMod : Ast.Module) (checked : CheckedModul
 
 private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit := do
   match ss with
-  | [] => return ()
+  | [] => throw "expected return or continue"
   | .node cmd rail body :: tail =>
+    match cmd with
+    | .ret .. | .next .. | .loop .. | .inspect .. =>
+      unless tail.isEmpty do throw "statement after terminator"
+    | _ => pure ()
     let idx := path.getLastD 0
     match cmd with
     | .bind (x, _) e =>
@@ -596,6 +606,8 @@ private partial def verifyStmts (path : List Nat) (ss : List Ast.Stmt) : M Unit 
         else
           proveAuto "loop decreases" (form "<" m1 m0)
     | .inspect (.call "alloc_u32_buf" [sizeE]) =>
+      unless body.length == 2 && body.any (· matches .node (.arm none) ..) &&
+          body.any (· matches .node (.arm (some _)) ..) do throw "expected exactly None and Some(p)"
       let sizeVal ← evalExpr sizeE
       let saved ← get
       for (arm, armIdx) in body.zipIdx do
@@ -666,9 +678,31 @@ private def verifyFunc (astMod : Ast.Module) (checked : CheckedModule)
   ).run init
   return ⟨finalState.floor, finalState.pending, finalState.vcsChecked⟩
 
+private def calls : Ast.Expr → List String
+  | .call f args => f :: args.flatMap calls
+  | .bin _ a b => calls a ++ calls b
+  | .unary _ a => calls a
+  | _ => []
+
+private def callees : Ast.Stmt → List String
+  | .node cmd _ body => cmd.expressions.flatMap calls ++ body.flatMap callees
+
+/-- Repeatedly remove functions whose callees have already been checked
+    for cycles. A nonempty fixed point contains a recursive component. -/
+private def checkAcyclic (fs : List Ast.FnDecl) : Res Unit := do
+  let mut graph := fs.map fun f => (f.name, f.body.flatMap callees)
+  if (graph.map Prod.fst).eraseDups.length != fs.length then throw "duplicate runtime function"
+  for _ in fs do
+    let names := graph.map Prod.fst
+    let rest := graph.filter fun (_, cs) => cs.any names.contains
+    if rest.isEmpty then return
+    if rest.length == graph.length then throw s!"runtime recursion involving {names}"
+    graph := rest
+
 /-- Verify every function in `astMod` against its contracts, invariants,
     `decreases` measures, and `unreachable by` justifications. -/
 def verifyModule (astMod : Ast.Module) (checked : CheckedModule) : Res AuditResult := do
+  checkAcyclic astMod.funcs
   let mut floor := PolicyFloor.none
   let mut pending := 0
   let mut vcsChecked := 0

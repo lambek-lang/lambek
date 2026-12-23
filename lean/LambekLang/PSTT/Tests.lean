@@ -65,7 +65,7 @@ private def calcSteps := "## definition ident[T: Inhabited](x: T) -> T { x }
 ##   chain { P <-> Q by h; <-> R by k }
 ## }"
 
-private def higher := "## large type HProp { WorldPerm -> Proposition }
+private def higher := "## large alias HProp := WorldPerm -> Proposition
 ## definition sep(p: HProp, q: HProp) -> HProp { fn(w) => p(w) && q(w) }
 ## large proposition Same(p: HProp, q: HProp) { p == q }
 ## proof self(p: HProp) { ensures Same(p, p); show p == p by reflexivity }
@@ -110,7 +110,7 @@ private def logic := "## proof obtainTest(P: Nat -> Proposition) {
 ##   show (0 < 1 && !(2 <= 1)) || false by decide
 ## }"
 
-private def matchesSrc := "## enum Color { Red, Blue(Nat) }
+private def matchesSrc := "## inductive Color { Red, Blue(Nat) }
 ## proof multi(b: Bool, x: Option[Nat]) {
 ##   ensures b == b
 ##   match b, x {
@@ -275,7 +275,7 @@ private def invalid (src : String) : Bool := Id.run do
   let .ok m := parse ("package p\n" ++ src) | return false
   return (checkModule m >>= emitDelta).toOption.isNone
 
-#guard invalid "## type Bad { Sequence[Proposition] }"
+#guard invalid "## alias Bad := Sequence[Proposition]"
 #guard invalid "## proposition Small() { forall (P: Proposition) P }"
 #guard invalid "## proof bad() { ensures false; show false by decide }"
 #guard invalid "## proof bad(P: Proposition) { ensures P || !P; show P || !P by LEM(P) }"

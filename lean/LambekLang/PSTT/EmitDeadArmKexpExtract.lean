@@ -107,9 +107,8 @@ private def scalar (b : Bindings) : Term → Res AExpr
   | .mk (.input x) _ [] => do
     let some i := b.inputs.lookup x | throw s!"no parameter for {x}"
     return word i
-  | .mk (.prim "len") _ [.mk (.snapshot _ old false) _ []] => do
-    unless b.entry == old do throw "unsupported old buffer"
-    return size
+  -- A fixed-length slice has the same length at entry and at every use.
+  | .mk (.prim "len") _ [.mk (.snapshot _ _ false) _ []] => pure size
   | .mk (.prim "+") _ [x, y] => return .add (← scalar b x) (← scalar b y)
   | .mk (.prim "-") _ [x, y] => return .sub (← scalar b x) (← scalar b y)
   | .mk (.prim "*") _ [x, y] => return .mul (← scalar b x) (← scalar b y)
@@ -201,8 +200,16 @@ private def functionAnns (c : PSTT.Context) (fn : Func) (lf : LowerFunc) (f : Ch
     let some (.loop _ _ _ vs ..) := subtree l.path fn.body | throw "invalid loop path"
     unless vs.map Prod.fst == l.headers do throw "loop header mismatch"
     let ps ← loopFacts c f l vs b
+    -- Retain scalar bounds across calls that can mutate the buffer.
+    let mut loopFrame := frame
+    for (_,len) in lf.sliceLengths do
+      for p in ps do
+        match p with
+        | .le a (.bufLen 0) => if a.bufFree then loopFrame := .le a (word len) :: loopFrame
+        | .lt a (.bufLen 0) => if a.bufFree then loopFrame := .lt a (word len) :: loopFrame
+        | _ => pure ()
     let inv := all (pre ++ ps).eraseDups
-    let inv := if frame.isEmpty then inv else .and inv (all frame)
+    let inv := if loopFrame.isEmpty then inv else .and inv (all loopFrame)
     invs := invs.push (LoopInvAnn.mk fn.id l.path inv [])
   return (⟨fn.id,all pre.eraseDups,all post.eraseDups,bufs⟩,invs.toList)
 

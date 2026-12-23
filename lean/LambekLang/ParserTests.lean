@@ -89,9 +89,7 @@ fn main() -> U64 { return 0 }"#
   | _ => false
 
 private def structured := "package p
-## large type HProp {
-##     WorldPerm -> Proposition
-## }
+## large alias HProp := WorldPerm -> Proposition
 ## pub large proposition P(f: Nat -> Proposition) {
 ##     forall (g: Nat -> Proposition) (exists (x: Nat) g(x)) <-> !f(0) || f(1) && g(1)
 ## }
@@ -101,7 +99,7 @@ private def structured := "package p
 ## definition choose(x: Nat) -> Nat -> Nat {
 ##     fn(y) => if x != 0 then x * y / 2 % 3 + (y << 2) else y >> 1
 ## }
-## enum Color {
+## inductive Color {
 ##     Red,
 ##     Blue(Nat)
 ## }
@@ -180,7 +178,7 @@ private def checkFormats (src : String) : Bool := Id.run do
 #guard (parse "package p\n## pub proof f() { split { } { }").toOption.isNone
 #guard (parse "package p\n## proof f() { extern other \"sym\" }").toOption.isNone
 #guard (parse "package p\n## proof f() { extern lean \"sym\"; assert true }").toOption.isNone
-#guard (parse "package p\n## type X { { x: A | P(x) } }").toOption.isNone
+#guard (parse "package p\n## alias X := { x: A | P(x) }").toOption.isNone
 #guard (parse "package p\nfn f() { return  ## unreachable by auto\n}").toOption.isNone
 -- Elided region in .lbkc strict mode is rejected.
 #guard (parse "package p\nfn f(p: Slice@c[U32]) { # m: Memory@c[Unique; U32]\n return\n}" true).toOption.isNone

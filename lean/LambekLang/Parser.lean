@@ -238,11 +238,12 @@ def declaration : P SpecDecl := do
   let kind ← pop
   let h : GhostHeader := ⟨pub, ← name, ← typeParams⟩
   match large, kind with
-  | false, "enum" =>
-    unless h.typeParams.isEmpty do throw "enum type parameters are not yet supported"
-    return .enumDecl h (← enumCtors)
-  | _, "type" =>
-    return .typeAlias h large (← between "{" "}" (typeExpr 0))
+  | false, "inductive" =>
+    unless h.typeParams.isEmpty do throw "inductive type parameters are not yet supported"
+    return .inductiveDecl h (← enumCtors)
+  | _, "alias" =>
+    need ":="
+    return .typeAlias h large (← typeExpr 0)
   | false, "quotient" =>
     let (base, rel, eq) ← quotBody
     return .quot h base rel eq
@@ -257,7 +258,7 @@ def declaration : P SpecDecl := do
   | false, "proof" =>
     let ps ← if (← peek) == "(" then unpackedParams else pure []
     return .proof h ps (← need "{" *> contract) (← proofBody <* need "}")
-  | true, _ => throw s!"large only applies to type or proposition, got {kind}"
+  | true, _ => throw s!"large only applies to alias or proposition, got {kind}"
   | false, _ => throw s!"unknown ghost declaration {kind}"
 
 private def fnAnnotations : P (List Annotation) := do
@@ -422,7 +423,7 @@ partial def block (ls : List Line) (arm := false) : Result (List Stmt × List Li
     rest := next
   throw "unfinished block"
 
-/-- Collect one complete braced top-level `##` ghost declaration. -/
+/-- Collect one single-line alias or a balanced braced declaration. -/
 private def takeGhostDecl (ls : List Line) : Result (Tokens × List Line) := do
   let mut rest := ls
   let mut acc : Array String := #[]
@@ -432,6 +433,9 @@ private def takeGhostDecl (ls : List Line) : Result (Tokens × List Line) := do
     let l :: tail := rest | break
     if !l.topGhost then break
     rest := tail
+    if acc.isEmpty then
+      let head := l.rail.spec.dropWhile fun t => t == "pub" || t == "large"
+      if head.head? == some "alias" then return (l.rail.spec, rest)
     if !acc.isEmpty then acc := acc.push "\n"
     for t in l.rail.spec do
       acc := acc.push t
