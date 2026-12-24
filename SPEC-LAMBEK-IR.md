@@ -26,8 +26,10 @@ Quot.sound}`, with no `Mathlib`, `sorry`, `admit`, custom axioms,
 `unsafe`/`partial`, or compiled-code overrides (`@[implemented_by]`,
 `@[extern]`, `@[export]`, `@[init]`, `@[builtin_init]`). Every executable `def`
 across those modules must additionally satisfy `!Lean.isNoncomputable` and have
-a `Quot`-free LCNF `.base` body. Independently, `LambekX86Check` audits every
-module under `LambekX86Proof` via `X86.checkProved` and the same
+a `Quot`-free LCNF `.base` body. Independently, `LambekX86Check` imports
+`X86.Proofs.Proved` and `X86User.Proofs.Proved` (upstream `X86.checkProved`)
+and audits every module under `LambekX86Proof` with the same `X86.checkProved`
+invariants (using a shared-visited worklist DFS) plus the same
 computability/LCNF check to connect certified x86-64 Linux ELF images to the
 external `x86-model` ISA semantics. Executable linkers, object writers, host
 emitters, frontends, standalone proof checkers, VMs, CLIs, and runtime stubs
