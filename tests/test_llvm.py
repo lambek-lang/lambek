@@ -28,10 +28,10 @@ def audit_ir(name, arch, ir):
     require("inttoptr" not in ir and "__atomic_" not in ir, f"{name} unsafe conversion or libcall")
     invariant = [s for s in ir.splitlines() if "!invariant.load" in s]
     if name == "vtable":
-        require(len(invariant) == 1 and "load i64, ptr @static_9" in invariant[0]
+        require(len(invariant) == 1 and "load ptr, ptr @static_9" in invariant[0]
                 and "!invariant.load !0" in invariant[0], "missing static vtable load")
     elif name == "relocated":
-        require(len(invariant) == 3 and "getelementptr (i8, ptr @static_0, i64 1)" in ir,
+        require(len(invariant) == 3 and "getelementptr inbounds (i8, ptr @static_0, i64 1)" in ir,
                 "missing static relocation or discriminant/slot/payload load")
     else:
         require(not invariant, f"{name} non-static invariant load")

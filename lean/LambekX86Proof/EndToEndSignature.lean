@@ -22,10 +22,7 @@ private theorem mapped (edit : Func → Func) (ids : ∀ f, (edit f).id = f.id)
   refine ⟨?_,rfl⟩
   unfold entryOK Prog.lookupFunc?
   dsimp only
-  suffices ∀ fs : List Func,
-      ((fs.map edit).find? fun f => f.id == p.main).any entryPorts =
-      (fs.find? fun f => f.id == p.main).any entryPorts from by rw [this]
-  intro fs
+  generalize p.funcs = fs
   induction fs with
   | nil => rfl
   | cons f fs ih =>

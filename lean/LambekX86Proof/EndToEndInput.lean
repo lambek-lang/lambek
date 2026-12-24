@@ -1,3 +1,4 @@
+import LambekX86Proof.ValFlatAnchoredImage
 import LambekX86Proof.ValFlatTemplatesAluFrame
 import LambekX86Proof.EndToEndEntry
 import LambekX86Proof.EndToEndTrap
@@ -72,7 +73,181 @@ private theorem addresses (mach : checkMach p m plan = true)
   subst id
   exact ⟨addr,Ctrl.Link.lookup keys inside⟩
 
-private theorem heap (entry : entryOK p = true) (mach : checkMach p m plan = true)
+namespace Stitch.Statics
+
+variable {a g u : RawHeap} {pos : Nat} {ss : List StaticDecl} {w : WordWidth}
+  {xs : List AllocBlock} {code : List (FuncId × PhysAddr)}
+
+private def Fits (base : Nat) (w : WordWidth) (xs : List AllocBlock) :=
+  ∀ b ∈ xs, base + b.baseAddr + b.size < w.maxAddr
+
+/-- Installation only changes bytes, so the final address bounds also hold
+at the end of reservation. -/
+private theorem beforeInstall (run : RawHeap.install w a ss = some u)
+    (fits : Fits base w u.blocks) : Fits base w a.blocks := by
+  induction ss generalizing a with
+  | nil => cases run; exact fits
+  | cons d ss ih =>
+    simp only [RawHeap.install,bind,Option.bind_eq_some_iff] at run
+    obtain ⟨_,_,b,get,bs,_,rest⟩ := run
+    have same {ys : List AllocBlock} {k} (found : RawHeap.findBlock k ys = some b) :
+        Fits base w (RawHeap.replace {b with bytes := bs.map some} ys) → Fits base w ys := by
+      induction ys with
+      | nil => cases found
+      | cons c ys step =>
+        rw [RawHeap.findBlock] at found
+        rw [RawHeap.replace]
+        split at found
+        · cases found
+          simp [Fits]
+        · rename_i ne
+          rw [ite_eq_right (show c.loc ≠ b.loc by rw [RawHeap.loc_of_find found]; exact ne)]
+          simp only [Fits,List.forall_mem_cons] at step ⊢
+          exact fun h => ⟨h.1,step found h.2⟩
+    exact same get (ih rest)
+
+private def shifted (base : Nat) (code : List (FuncId × PhysAddr)) (a : RawHeap) : RawHeap :=
+  {a with blocks := a.blocks.map (shift base), codeAddrs := code}
+
+/-- Each step adds one block. Propagating the bound back through the
+remaining reservations supplies exactly the guard for that block. -/
+private theorem reserveShift (code : List (FuncId × PhysAddr))
+    (aligned : ∀ d ∈ ss, d.align ∣ base)
+    (run : RawHeap.reserve w a pos ss = some u) (fits : Fits base w u.blocks) :
+    Fits base w a.blocks ∧ RawHeap.reserve w (shifted base code a) (base+pos) ss =
+      some (shifted base code u) := by
+  induction ss generalizing a pos with
+  | nil => cases run; exact ⟨fits,rfl⟩
+  | cons d ss ih =>
+    simp only [RawHeap.reserve,bind,Option.bind_eq_some_iff] at run ⊢
+    obtain ⟨x,check,_,bound,rest⟩ := run
+    obtain ⟨bounds,tail⟩ := ih (fun _ mem => aligned _ (.tail _ mem)) rest
+    refine ⟨fun _ mem => bounds _ (.tail _ mem),x,check,(),?_⟩
+    simp [guard] at check bound
+    have bias : (base + pos + (d.align - 1)) / d.align * d.align =
+        base + (pos + (d.align - 1)) / d.align * d.align := by
+      obtain ⟨q,eq⟩ := aligned d (.head _)
+      rw [eq,Nat.add_assoc,Nat.add_comm (d.align*q),Nat.add_mul_div_left _ _ check.1,
+        Nat.add_mul,Nat.mul_comm q,Nat.add_comm _ (d.align*q)]
+    rw [bias]
+    constructor
+    · simp [guard]
+      exact ⟨Nat.add_pos_right _ bound.1,bounds _ (.head _)⟩
+    rw [Nat.add_assoc base _ d.bytes.length]
+    exact tail
+
+private theorem installShift (rel : Shift base a g) (plain : ∀ d ∈ ss, d.relocs = [])
+    (run : RawHeap.install w a ss = some u) : ∃ t, RawHeap.install w g ss = some t := by
+  induction ss generalizing a g with
+  | nil => exact ⟨g,rfl⟩
+  | cons d ss ih =>
+    simp only [RawHeap.install,plain d (.head _),RawHeap.relocate,bind,
+      Option.bind_eq_some_iff,Option.some.injEq] at run
+    obtain ⟨k,hit,b,get,_,rfl,rest⟩ := run
+    simp only [RawHeap.install,plain d (.head _),RawHeap.relocate,bind,rel.locs,hit,
+      Option.bind_some,rel.get,get,Option.map_some]
+    refine ih ?_ (fun _ mem => plain _ (.tail _ mem)) rest
+    refine ⟨rfl,rel.next,?_⟩
+    dsimp only
+    rw [rel.blocks]
+    exact shift_replace (base := base) (b := {b with bytes := d.bytes.map some})
+
+private theorem validShift {n : Nat} (valid : ViewHeap.valid w n xs)
+    (aligned : ∀ b ∈ xs, b.align ∣ base) (fits : Fits base w xs) :
+    ViewHeap.valid w n (xs.map (shift base)) := by
+  induction xs with
+  | nil => exact valid
+  | cons b xs ih =>
+    obtain ⟨loc,len,addr,st,apart,tail⟩ := ViewHeap.valid_cons.mp valid
+    apply ViewHeap.valid_cons.mpr
+    refine ⟨loc,len,?_,st,?_,ih tail (fun _ mem => aligned _ (.tail _ mem))
+      (fun _ mem => fits _ (.tail _ mem))⟩
+    · simp only [Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq] at addr ⊢
+      refine ⟨⟨⟨addr.1.1.1,Nat.add_pos_right _ addr.1.1.2⟩,?_⟩,fits _ (.head _)⟩
+      exact Nat.mod_eq_zero_of_dvd (Nat.dvd_add (aligned b (.head _)) (Nat.dvd_of_mod_eq_zero addr.1.2))
+    intro y mem
+    obtain ⟨c,hit,rfl⟩ := List.mem_map.mp mem
+    have sep := apart c hit
+    change (c.loc != b.loc && (!c.alive || !b.alive ||
+      base + c.baseAddr + c.size ≤ base + b.baseAddr ||
+      base + b.baseAddr + b.size ≤ base + c.baseAddr)) = true
+    simp only [Nat.add_assoc,Nat.add_le_add_iff_left]
+    exact sep
+
+private theorem staticsShift (rel : Shift base a g) (plain : ∀ d ∈ p.statics, d.relocs = [])
+    (ok : a.staticsOk p = true) : g.staticsOk p = true := by
+  have installed := ok
+  simp only [RawHeap.staticsOk,Bool.and_eq_true,List.all_eq_true] at ok ⊢
+  refine ⟨⟨by rw [rel.locs]; exact ok.1.1,?_⟩,?_⟩
+  · rw [rel.blocks,rel.locs]
+    intro b mem
+    obtain ⟨c,hit,rfl⟩ := List.mem_map.mp mem
+    exact ok.1.2 c hit
+  intro d mem
+  obtain ⟨k,b,bs,block⟩ := Verify.Static.block installed mem
+  have image := block.image
+  rw [plain d mem] at image
+  cases image
+  simp [rel.locs,block.loc,rel.get,block.get,plain d mem,RawHeap.relocate,shift,
+    block.static,block.align,block.size,block.bytes,guard]
+
+private theorem initShift (newCode : List (FuncId × PhysAddr))
+    (init : RawHeap.initStaticHeap p code pos = some a)
+    (plain : ∀ d ∈ p.statics, d.relocs = []) (aligned : ∀ d ∈ p.statics, d.align ∣ base)
+    (blocks : ∀ b ∈ a.blocks, b.align ∣ base ∧ base + b.baseAddr + b.size < p.wordWidth.maxAddr) :
+    ∃ t, RawHeap.initStaticHeap p newCode (base+pos) = some t := by
+  obtain ⟨⟨tmp,reserve,install⟩,wf,ok⟩ := parts init
+  have fits : Fits base p.wordWidth a.blocks := fun b mem => (blocks b mem).2
+  have reserved := (reserveShift newCode aligned reserve (beforeInstall install fits)).2
+  have rel : Shift base tmp (shifted base newCode tmp) := ⟨rfl,rfl,rfl⟩
+  obtain ⟨t,installed⟩ := installShift rel plain install
+  have final := rel.install plain install installed
+  have valid : t.wellFormed p.wordWidth = true := by
+    change ViewHeap.valid p.wordWidth t.nextLoc t.blocks
+    rw [final.next,final.blocks]
+    exact validShift wf (fun b mem => (blocks b mem).1) fits
+  refine ⟨t,?_⟩
+  change RawHeap.reserve p.wordWidth {codeAddrs := newCode} (base+pos) p.statics = _ at reserved
+  simp only [RawHeap.initStaticHeap,reserved,bind,Option.bind_some,installed,
+    ite_eq_left (And.intro valid (staticsShift final plain ok))]
+
+/-- Every allocated block is represented by bytes in the ELF read-only
+segment, whose end precedes the loaded BSS. -/
+private theorem blockBounds {x} (flat : checkFlatX86 v m = true)
+    (layout : flatLayout v m = some l) (loaded : InitialImage v base h launch s x)
+    (b : AllocBlock) (mem : b ∈ l.heap.blocks) :
+    b.align ∣ base ∧ base + b.baseAddr + b.size < WordWidth.w64.maxAddr := by
+  obtain ⟨init,link,ro⟩ := checkFlatX86_data flat layout
+  have dir := directory init
+  obtain ⟨_,wf,ok⟩ := parts init
+  obtain ⟨_,_,_,id,hit⟩ := dir.2.2 b mem
+  obtain ⟨d,hd,rfl⟩ := List.mem_map.mp (List.mem_reverse.mp (dir.2.1 _ _ hit))
+  have get := BlockIndex.indexedOf (h := l.heap) (shape wf).1 b mem
+  obtain ⟨_,_,_,block⟩ := Verify.Static.block ok hd
+  cases Option.some.inj (block.loc.symm.trans hit)
+  cases Option.some.inj (block.get.symm.trans get)
+  refine ⟨block.align.symm ▸ staticBias layout loaded hd,?_⟩
+  have size : ∀ i c, l.heap.getBlock i = some c → c.bytes.length = c.size :=
+    fun _ _ found => ((shape wf).2.1 _ (BlockIndex.member found)).2
+  obtain ⟨_,_,pre,bs,post,find,read,addr,rel,eq⟩ := data link size d hd
+  cases Option.some.inj (find.symm.trans hit)
+  cases Option.some.inj (read.symm.trans get)
+  have len := rel.length.trans (size _ _ get)
+  have nz : 0 < b.size := block.size.symm ▸ List.length_pos_iff.mpr ((linkFacts layout).1 d hd)
+  have total := congrArg List.length eq
+  simp only [List.length_append] at total
+  have nonempty : l.roBytes ≠ [] := List.length_pos_iff.mp (by omega)
+  have range : v.roRange = some (l.roOff,l.roAddr,l.roBytes) := by
+    rw [ro]; simp [FlatLayout.roRange,nonempty]
+  obtain ⟨_,_,_,_,_,_,bound⟩ := loaded.parsed.data _ _ _ range
+  have := loaded.bssLow
+  change base + b.baseAddr + b.size < 2 ^ 64
+  rw [addr]
+  omega
+
+end Stitch.Statics
+
+private theorem heap (mach : checkMach p m plan = true)
     (flat : checkFlatX86 v m = true) (layout : flatLayout v m = some l)
     (image : InitialLayout v base h launch s) :
     0 < base + l.roAddr ∧
@@ -83,7 +258,7 @@ private theorem heap (entry : entryOK p = true) (mach : checkMach p m plan = tru
   have static := (checkFlatX86_data flat layout).1
   simp only [Flat.link,Option.ite_none_right_eq_some,Bool.and_eq_true,beq_iff_eq,
     Option.bind_eq_some_iff,Option.map_eq_some_iff] at link
-  obtain ⟨⟨⟨_,dyn⟩,_⟩,_,_,_,_,_,_,eq⟩ := link
+  obtain ⟨_,_,_,_,_,_,_,eq⟩ := link
   constructor
   · rw [← eq]
     let a := m.statics.foldl (fun a s => max a s.align) 4096
@@ -99,21 +274,23 @@ private theorem heap (entry : entryOK p = true) (mach : checkMach p m plan = tru
     change 0 < base + NativeLower.alignUp (v.baseVaddr + align v.textEnd 4096) a
     unfold align at *
     omega
-  by_cases empty : p.statics = []
-  · unfold RawHeap.initStaticHeap RawHeap.staticsOk
-    rw [empty]
-    exact ⟨_,rfl⟩
-  have fixed : base = 0 := by
-    apply loaded.fixed
-    rw [dyn,checked.statics]
-    have test := (Bool.and_eq_true_iff.mp entry).2
-    simpa [empty] using test
-  subst base
-  refine ⟨l.heap,?_⟩
-  unfold staticHeap RawHeap.initStaticHeap RawHeap.staticsOk at static
-  unfold RawHeap.initStaticHeap RawHeap.staticsOk codeMap
-  simp only [Nat.zero_add,checked.width,← checked.statics]
-  exact static
+  have init : RawHeap.initStaticHeap p (codeMap v l m 0) l.roAddr = some l.heap := by
+    unfold staticHeap RawHeap.initStaticHeap RawHeap.staticsOk at static
+    unfold RawHeap.initStaticHeap RawHeap.staticsOk codeMap
+    simp only [Nat.zero_add,checked.width,← checked.statics]
+    exact static
+  cases dyn : v.isDyn with
+  | false =>
+    rw [loaded.fixed dyn,Nat.zero_add]
+    exact ⟨_,init⟩
+  | true =>
+    apply Stitch.Statics.initShift _ init
+    · rw [← checked.statics]
+      exact (Stitch.Statics.linkFacts layout).2 dyn
+    · rw [← checked.statics]
+      exact fun _ mem => staticBias layout loaded mem
+    · rw [checked.width]
+      exact Stitch.Statics.blockBounds flat layout loaded
 
 theorem RawInput.of_checks (ver : verifyProg p = .ok ()) (solo : Solo.Program p)
     (closed : p.hasExtern = false) (entry : entryOK p = true) (mach : checkMach p m plan = true)
@@ -121,7 +298,7 @@ theorem RawInput.of_checks (ver : verifyProg p = .ok ()) (solo : Solo.Program p)
     (image : InitialLayout v base h launch s) : RawInput p v l m base := by
   obtain ⟨types,built⟩ := (collectRawProgTypes_iff p).mp (verifyProg_collectProgTypes ver)
   obtain ⟨f,main,ports⟩ := Entry.ports entry
-  obtain ⟨pos,_,stat⟩ := heap entry mach flat layout image
+  obtain ⟨pos,_,stat⟩ := heap mach flat layout image
   obtain ⟨r,init⟩ := Entry.initRaw pos main ports stat
   obtain ⟨_,conc,_,eq⟩ := Entry.liftRaw solo init
   refine ⟨solo,closed,Flat.addresses mach layout image,types,f,r,built,main,init,?_⟩

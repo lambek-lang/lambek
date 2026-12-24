@@ -86,8 +86,7 @@ theorem Sized.words (sz : Sized a) (is : List Nat) (start : Nat) (acc : Layout)
 
 theorem size (ok : checkFlatX86 view m = true) (member : fn ∈ m.funcs) :
     Words fn.spillLayout := by
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp (checkFlatX86_alloc ok)).2 fn member
-  have v3 := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
+  have v3 := allocV3 (checkFlatX86_alloc ok) member
   simp only [V3.valid,Bool.and_eq_true] at v3
   have slots := v3.1.1.1.1.2
   rw [(checkFlatX86_iff.mp ok).1] at slots

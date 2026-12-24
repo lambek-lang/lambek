@@ -64,10 +64,7 @@ end
 
 theorem checked {m : MSSAProg} {fn : MSSAFunc} (alloc : checkAlloc m = true)
     (mem : fn ∈ m.funcs) : Sized fn.classes.size (analyze (envFor m.arch fn) fn.body) := by
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp alloc).2 _ mem
-  have v3 := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
-  simp only [V3.valid,Bool.and_eq_true] at v3
-  have scope : V3.scopeOK m.arch fn = true := v3.1.1.1.1.1.1.1.1.1
+  have scope := allocScope alloc mem
   unfold V3.scopeOK at scope
   have bound : BelowKey fn.classes.size .nil := by
     intro i h

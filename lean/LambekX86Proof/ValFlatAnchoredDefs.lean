@@ -72,9 +72,8 @@ theorem fromFold {rs : RoRematSpec} {t : Verify.Table RematRecipe}
     exact .inr (.tail _ mem)
 
 theorem checked (ok : checkFlatX86 view m = true) (member : fn ∈ m.funcs) :
-    V3.valid m.arch fn (liveness m.arch fn) (homes fn) = true := by
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp (checkFlatX86_alloc ok)).2 fn member
-  exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
+    V3.valid m.arch fn (liveness m.arch fn) (homes fn) = true :=
+  allocV3 (checkFlatX86_alloc ok) member
 
 theorem origin (ok : checkFlatX86 view m = true) (member : fn ∈ m.funcs)
     (home : (homes fn)[x]?.join = some (.remat q)) : (x,q) ∈ fn.body.recipes := by

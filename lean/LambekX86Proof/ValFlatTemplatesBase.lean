@@ -59,7 +59,7 @@ theorem divConstValid_quotient (valid : divConstValid d m k signed = true) (x : 
     let h := (evalAluOp .umulhi .u64 (UInt64.ofNat a) m).toNat
     (if k.toNat == 0 then a else ((a-h)/2+h) >>> (k.toNat-1)) =
       a / ISel.magnitude .w64 signed d := by
-  simp only [divConstValid,Bool.and_eq_true,decide_eq_true_eq] at valid
+  simp only [divConstValid,validDivConst,Bool.and_eq_true,decide_eq_true_eq] at valid
   obtain ⟨_,pos,one,lo,hi,_⟩ := valid
   have small := magnitude_lt signed x
   obtain ⟨prod,le⟩ := high small m
@@ -108,7 +108,9 @@ theorem scalarFunc (ok : checkFlatX86 v p = true) (hf : f ∈ p.funcs) :
     Verify.unique (joinIds f.body) = true ∧ checkScalarExpr p f.body = true := by
   have h := List.all_eq_true.mp (checkFlatX86_scalar ok) f hf
   simp only [checkScalarFunc,Bool.and_eq_true,List.all_eq_true] at h
-  exact ⟨h.1.1.1.1.1.1,fun x q mem => h.1.1.1.1.1.2 (x,.remat q) mem,h.1.1.1.1.2,h.2⟩
+  obtain ⟨⟨⟨⟨⟨classes,alloc⟩,_⟩,_⟩,_⟩,expr⟩ := h
+  exact ⟨classes,fun x q mem => alloc (x,.remat q) mem,
+    checkAlloc_unique_joinIds (checkFlatX86_alloc ok) hf,expr⟩
 
 theorem scalarFeats (ok : checkFlatX86 v p = true) (hf : f ∈ p.funcs) :
     f.feats = [] ∧ f.abi.args.all (·.cls == .gpr) = true ∧ f.abi.rets.all (·.cls == .gpr) = true := by
@@ -203,7 +205,7 @@ variable (ok : checkFlatX86 v p = true) (hf : f ∈ p.funcs)
 include ok hf
 
 theorem scalarJoinIds : Verify.unique (joinIds f.body) = true :=
-  (scalarFunc ok hf).2.2.1
+  checkAlloc_unique_joinIds (checkFlatX86_alloc ok) hf
 
 theorem scalarDivConst {x dst rem}
     (path : Inside (.step (.divConst d m k rem signed x dst) e) f.body) :

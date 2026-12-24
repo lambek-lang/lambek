@@ -204,6 +204,22 @@ inductive MSSAExpr where
   | trap
 deriving Repr
 
+namespace MSSAExpr
+
+mutual
+def joinIds : MSSAExpr → List JoinId
+  | .step _ n | .call _ _ _ _ n | .join _ _ n | .loop _ _ n => joinIds n
+  | .jp j _ b n => j :: (joinIds b ++ joinIds n)
+  | .spawn _ _ _ b n => joinIds b ++ joinIds n
+  | .branch _ es => joinIdsArms es
+  | _ => []
+
+def joinIdsArms : List MSSAExpr → List JoinId
+  | [] => []
+  | e :: es => joinIds e ++ joinIdsArms es
+end
+
+end MSSAExpr
 
 def MSSAInstr.marker : MSSAInstr → Bool
   | .spillStore .. | .spillLoad .. | .rematReload .. | .parCopy .. => true

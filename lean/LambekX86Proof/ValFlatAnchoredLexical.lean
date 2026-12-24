@@ -55,12 +55,12 @@ theorem Fresh.arm {q : MachCond} {es : List MSSAExpr} (cur : Fresh env (.branch 
     (hit : e ∈ es) : Fresh env e := by
   intro j mem
   apply cur
-  rw [joinIds]
+  rw [joinIds,MSSAExpr.joinIds]
   induction hit with
-  | head => rw [joinIdsArms]; exact List.mem_append_left _ mem
-  | tail _ _ ih => rw [joinIdsArms]; exact List.mem_append_right _ (ih (by
+  | head => rw [MSSAExpr.joinIdsArms]; exact List.mem_append_left _ mem
+  | tail _ _ ih => rw [MSSAExpr.joinIdsArms]; exact List.mem_append_right _ (ih (by
       intro i h
-      rw [joinIds] at h
-      exact cur i (by rw [joinIds,joinIdsArms]; exact List.mem_append_right _ h)))
+      rw [joinIds,MSSAExpr.joinIds] at h
+      exact cur i (by rw [joinIds,MSSAExpr.joinIds,MSSAExpr.joinIdsArms]; exact List.mem_append_right _ h)))
 
 end LambekX86Proof.Flat.Stitch

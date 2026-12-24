@@ -15,8 +15,7 @@ abbrev saves (c : NativeLower.Ctx) :=
 theorem scalarSpill {k bank w}
     (ok : checkFlatX86 view m = true) (mem : fn ∈ m.funcs)
     (home : (homes fn)[x]?.join = some (.spill k bank w)) : bank = .gpr := by
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp (checkFlatX86_alloc ok)).2 fn mem
-  have v3 := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
+  have v3 := allocV3 (checkFlatX86_alloc ok) mem
   simp only [V3.valid,Bool.and_eq_true] at v3
   have hit := List.all_eq_true.mp v3.1.1.2 _ (homeMember home)
   simp only [V3.homeOK,Bool.and_eq_true,beq_iff_eq,scalarClass ok mem] at hit

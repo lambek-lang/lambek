@@ -45,14 +45,20 @@ private def Ty.zero : Ty → String
 private def slotTy (p : Env) : Nat → PackId → Nat → Ty
   | 0, _, _ => .word
   | fuel+1, k, i => Id.run do
-    if let some slot := p.reps.get k >>= fun row => row[i]? then
-      return match slot.rep with | .ptr | .optPtr => .ptr | .word _ => .word
+    let rep := (p.reps.get k >>= fun row => row[i]?).map Slot.rep
+    match rep with
+    | some .ptr | some .optPtr => return .ptr
+    | _ => pure ()
     let some pd := p.packIndex.get k | return .word
     let ts := pd.arms.filterMap fun a => a.valTypes[i]?.map fun
       | .ptr .. | .fnPtr .. | .closure .. | .mmioPtr .. | .threadId .. => Ty.ptr
       | .bits (.vec s) => .vec s
       | .packSlot id _ _ j .. => slotTy p fuel id j
       | _ => .word
+    -- A stored word can carry code pointers. Preserve their provenance
+    -- when every payload is a pointer, keeping the slot eight bytes wide.
+    if let some (.word _) := rep then
+      return if !ts.isEmpty && ts.all (· == .ptr) then .ptr else .word
     -- A tagged sum can overlay different lane shapes, widths or pointer
     -- payloads. Keep the widest bits and a separate provenance component.
     let mut bits := Ty.word
@@ -72,6 +78,7 @@ private def slotTy (p : Env) : Nat → PackId → Nat → Ty
 private def lower (p : Env) (v : V) : Option Ty :=
   match v with
   | .threadId .. => some .ptr
+  | .packSlot k _ _ j .. => some (slotTy p p.packs.length k j)
   | _ => match lowerVal p v with
     | none => none
     | some .ptr => some .ptr
@@ -229,7 +236,7 @@ private def stack (t : String) (a : Nat := 8) : M String := do
 private def declare (decl : String) : M Unit := do
   unless (← get).decls.contains decl do modify fun s => {s with decls := decl :: s.decls}
 
-private def gep (base off : String) := tmp s!"getelementptr i8, ptr {base}, i64 {off}"
+private def gep (base off : String) := tmp s!"getelementptr inbounds i8, ptr {base}, i64 {off}"
 
 private def materialize : Operand → M String
   | .text x => pure x
@@ -702,14 +709,26 @@ private def compute (op : PureOp) (rs : List Nat) (dst : VReg) : M String := do
   | .simd v _,_ => vectorOp v (← rs.mapM val)
   | _,_ => throw "invalid pure operands"
 
-/- A fnPtr is stored as a word by Verify.slot. Recover a typed code pointer
-only from the closed set of definitions, never by fabricating provenance. -/
-private def codePointer (sid : SigId) (addr : String) : M String := do
+-- Opening a stored overlay of code and integer data can expose either
+-- a function pointer or a nested slot containing only function pointers.
+private def codeSignatures (p : Env) : Nat → {P : Type} → ValTy P → List FuncSig
+  | _, _, .fnPtr sid => (p.sigIndex.get sid).toList
+  | fuel+1, _, .packSlot k _ _ i .. =>
+    match p.packIndex.get k with
+    | none => []
+    | some pd => pd.arms.flatMap fun a =>
+      match a.valTypes[i]? with
+      | some v => codeSignatures p fuel v
+      | none => []
+  | _, _, _ => []
+
+private def codePointer (v : V) (addr : String) : M String := do
   let p := (← read).p
-  let sig ← need (p.sigIndex.get sid) "function pointer signature"
+  let sigs := codeSignatures p p.packs.length v
+  if sigs.isEmpty then throw "unexpected word in pointer slot"
   let mut result := "null"
   for f in p.funcs do
-    unless f.cc == .fast && signature f == sig do continue
+    unless f.cc == .fast && sigs.contains (signature f) do continue
     let eq ← tmp s!"icmp eq i64 {addr}, ptrtoint (ptr {fn f.id} to i64)"
     result ← tmp s!"select i1 {eq}, ptr {fn f.id}, ptr {result}"
   return result
@@ -727,9 +746,7 @@ private def convertSlot (dst src : Nat) : M Unit := do
   let x ← val src
   match a,b with
   | .ptr,.word => assign dst s!"ptrtoint ptr {x} to i64"
-  | .word,.ptr =>
-    let .fnPtr sid := (← fact dst).ty | throw "unexpected word in pointer slot"
-    bindReg dst (← codePointer sid x)
+  | .word,.ptr => bindReg dst (← codePointer (← fact dst).ty x)
   | .mixed _,.ptr => assign dst s!"extractvalue {a.ir} {x}, 0"
   | .ptr,.mixed _ => assign dst s!"insertvalue {b.ir} zeroinitializer, ptr {x}, 0"
   | .ptr,_ | _,.ptr => throw "invalid pack pointer conversion"
@@ -1641,7 +1658,7 @@ private def staticGlobal (arch : TargetArch) (s : StaticDecl) : Except String St
     if gap > 0 then fields := fields.push (byteField (rest.take gap))
     let x := match r with
       | .fnPtr _ k => fn k
-      | .staticPtr _ id off => s!"getelementptr (i8, ptr @static_{id}, i64 {off})"
+      | .staticPtr _ id off => s!"getelementptr inbounds (i8, ptr @static_{id}, i64 {off})"
     fields := fields.push ("ptr","ptr " ++ x)
     pos := atReloc r + 8
     rest := rest.drop (gap+8)

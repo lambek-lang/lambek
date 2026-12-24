@@ -31,9 +31,7 @@ def entryPorts (f : Func) : Bool :=
     | _ => false
 
 def entryOK (q : Prog) : Bool :=
-  (q.lookupFunc? q.main).any entryPorts &&
-    -- Nonempty static heaps use the fixed image installed by Flat.staticHeap.
-    (q.statics.isEmpty || !q.statics.all (fun s => s.relocs.isEmpty))
+  (q.lookupFunc? q.main).any entryPorts
 
 /-- Allocate the exact virtual bodies produced by erasure. In particular
 there is no intervening live range splitting or coalescing. -/

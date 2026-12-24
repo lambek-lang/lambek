@@ -152,7 +152,7 @@ def analyze (c : Env) : MSSAExpr → Tree
         else some (x,if [.sub,.shl,.shr,.sar,.rol,.ror].contains op then some y else none)
       | _ => none
     .node { dotAdd, twoAddr, uses := i.uses, defs := i.defs, liveOut := b.input, cross := runtimeCall c.arch i
-            constraint := fx, prefs := fx.inputs ++ fx.outputs, moves, ordinary := true
+            constraint := fx, moves, ordinary := true
             valid := !i.marker } [b]
   | .call k xs ds a n =>
     let b := analyze c n
@@ -251,6 +251,7 @@ def homes (f : MSSAFunc) : Homes :=
 
 structure Fact where
   hint : List NativeReg := []
+  fixedHints : List (NativeReg × Nat) := []
   partners : List Nat := []
   avoid : List NativeReg := []
   across : Bool := false
@@ -258,19 +259,32 @@ structure Fact where
   split : Bool := false
   recipe : Option RematRecipe := none
 
+-- Sum dynamic uses per physical register, keeping the hottest first.
+private def Fact.addFixed (f : Fact) (r : NativeReg) (w : Nat) : Fact :=
+  let total := (f.fixedHints.lookup r).getD 0 + w
+  let rest := f.fixedHints.filter (·.1 != r)
+  let (before,after) := rest.partition (·.2 > total)
+  { f with fixedHints := before ++ (r,total)::after }
+
+private def Fact.score (f : Fact) (r : NativeReg) :=
+  (f.fixedHints.lookup r).getD 0 + f.hint.count r
+
 abbrev Facts := Array Fact
 
 def fact (s : Facts) (x : Nat) : Fact := s[x]?.getD {}
 
 def addFact (s : Facts) (p : Point) (ids : Verify.Table Nat := .nil) : Facts := Id.run do
   let mut t := s
+  let w := p.frequency
+  let fx := p.constraint
+  for (x,r) in fx.inputs ++ fx.outputs do
+    t := t.modify x fun f => f.addFixed r w
   for (x,r) in p.prefs do
     t := t.modify x fun f => { f with hint := r::f.hint }
   for (x,y) in p.moves do
     t := t.modify x fun f => { f with partners := y::f.partners }
     t := t.modify y fun f => { f with partners := x::f.partners }
   -- Live-through values consume capacity but do no work at this point.
-  let w := p.frequency
   let charged := if p.backEdge then
       (p.moves.filter fun (x,y) => ids.get x != some y).map Prod.fst
     else if !p.ordinary && p.defs.isEmpty && !p.moves.isEmpty then
@@ -280,7 +294,6 @@ def addFact (s : Facts) (p : Point) (ids : Verify.Table Nat := .nil) : Facts := 
     t := t.modify x fun f => { f with weight := f.weight + w }
   for x in charged do
     t := t.modify x fun f => { f with weight := f.weight + w }
-  let fx := p.constraint
   let live := p.liveIn
   for x in p.uses do
     t := t.modify x fun f =>
@@ -433,15 +446,22 @@ private def paintWith (regs : Palettes) (a : TargetABI) (cs : Classes) (s : Fact
     (p : Point) : Homes := Id.run do
   let mut t := h
   let mut active := p.through.filterMap fun x => (regAt t x).map (x,·)
-  for x in p.defs do
+  let ds := if p.defs.length > 1 then
+      let (fixed,rest) := p.defs.partition fun x => !(fact s x).fixedHints.isEmpty
+      let (hinted,other) := rest.partition fun x => !(fact s x).hint.isEmpty
+      fixed ++ hinted ++ other
+    else p.defs
+  for x in ds do
     unless ev[x]?.getD true do
       let f := fact s x
       let allowed := (regs.bank (cls cs x).bank).filter (legal a f)
       let partners := f.partners.filterMap (regAt t)
       -- A loop-local binder is reached by weighted parallel copies.
       -- Prefer coalescing those edges to satisfying a unit ABI hint.
-      let want := if p.depth > 0 && !p.cross && !p.ordinary then partners ++ f.hint
+      let soft := if p.depth > 0 && !p.cross && !p.ordinary then partners ++ f.hint
                   else f.hint ++ partners
+      let fixed := f.fixedHints.map Prod.fst
+      let want := fixed ++ soft
       let free := allowed.filter fun r => !active.any (·.2 == r)
       -- The through clique excludes a live left operand. For commutative
       -- operations either input works, so preserve existing copy affinities.
@@ -454,8 +474,8 @@ private def paintWith (regs : Palettes) (a : TargetABI) (cs : Classes) (s : Fact
           let reuse := if rhs.isSome || (f.hint.isEmpty && f.partners.isEmpty) then
               (regAt t lhs).filter preferred.contains
             else none
-          reuse.orElse fun _ => (want.find? preferred.contains).orElse fun _ =>
-            preferred.head?.orElse fun _ => free.head?
+          (fixed.find? preferred.contains).orElse fun _ => reuse.orElse fun _ =>
+            (soft.find? preferred.contains).orElse fun _ => preferred.head?.orElse fun _ => free.head?
       match choice with
       | some r =>
         t := t.setIfInBounds x (some (.reg r))
@@ -507,7 +527,8 @@ private def pairs (a : TargetABI) (s : Facts) (h : Homes) (ds : List Nat)
     if let some r := regAt h x then
       if (swaps.lookup r).isNone then
         let f := fact s x
-        if let some q := f.hint.find? (fun q => q != r && (pool a r.bank).contains q &&
+        let want := f.fixedHints.map Prod.fst ++ f.hint
+        if let some q := want.find? (fun q => q != r && (pool a r.bank).contains q &&
             (swaps.lookup q).isNone && legal a f q) then
           swaps := (r,q)::(q,r)::swaps
   return swaps
@@ -544,8 +565,8 @@ private def exchange (a : TargetABI) (s : Facts) (h : Homes) (sites : List Point
           if let some q := swaps.lookup r then
             let f := fact s x
             ok := ok && legal a f q
-            yes := yes + f.hint.count q
-            no := no + f.hint.count r
+            yes := yes + f.score q
+            no := no + f.score r
             for (y,w) in edges.incident[x]?.getD [] do
               if roots[y]? != some root then
                 if let some v := regAt t y then

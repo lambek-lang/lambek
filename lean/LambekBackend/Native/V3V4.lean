@@ -239,13 +239,19 @@ def cliques (pt : Point) := [pt.liveIn, pt.liveOut, pt.defs ++ pt.through]
 def valid (p : MSSAProg) (f : MSSAFunc) :=
   let ps := liveness p.arch f
   let h := homes f
-  V3.valid p.arch f ps h && respectsABI p f ps h &&
+  Verify.unique f.body.joinIds && V3.valid p.arch f ps h && respectsABI p f ps h &&
     ps.all fun pt => (cliques pt).all (independent h)
 
 end V4
 
 def checkAlloc (p : MSSAProg) : Bool :=
   Verify.unique (p.funcs.map MSSAFunc.id) && p.funcs.all (V4.valid p)
+
+theorem checkAlloc_unique_joinIds {p : MSSAProg} (h : checkAlloc p = true)
+    {f : MSSAFunc} (hf : f ∈ p.funcs) : Verify.unique f.body.joinIds = true := by
+  have ok := eachTrue (Bool.and_eq_true_iff.mp h).2 _ hf
+  simp only [V4.valid,Bool.and_eq_true] at ok
+  exact ok.1.1.1
 
 theorem checkAlloc_no_interference {p : MSSAProg} (h : checkAlloc p = true)
     {f : MSSAFunc} (hf : f ∈ p.funcs) {pt : Point} (hp : pt ∈ liveness p.arch f)

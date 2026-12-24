@@ -40,13 +40,21 @@ end
 
 variable {view : ElfView} {m : MSSAProg} {fn : MSSAFunc} {pt : Point} {i : Nat}
 
+theorem allocV3 (alloc : checkAlloc m = true) (mem : fn ∈ m.funcs) :
+    V3.valid m.arch fn (liveness m.arch fn) (homes fn) = true := by
+  have checked := List.all_eq_true.mp (Bool.and_eq_true_iff.mp alloc).2 fn mem
+  simp only [V4.valid,Bool.and_eq_true] at checked
+  exact checked.1.1.2
+
+theorem allocScope (alloc : checkAlloc m = true) (mem : fn ∈ m.funcs) :
+    V3.scopeOK m.arch fn = true := by
+  have valid := allocV3 alloc mem
+  simp only [V3.valid,Bool.and_eq_true] at valid
+  exact valid.1.1.1.1.1.1.1.1.1
+
 theorem pointValid (ok : checkFlatX86 view m = true) (mem : fn ∈ m.funcs)
     (point : (liveness m.arch fn)[i]? = some pt) : pt.valid = true := by
-  have alloc := checkFlatX86_alloc ok
-  have checked := List.all_eq_true.mp (Bool.and_eq_true_iff.mp alloc).2 fn mem
-  simp only [V4.valid,V3.valid,Bool.and_eq_true] at checked
-  have scope : V3.scopeOK m.arch fn = true := by
-    exact checked.1.1.1.1.1.1.1.1.1.1.1
+  have scope := allocScope (checkFlatX86_alloc ok) mem
   unfold V3.scopeOK at scope
   dsimp only at scope
   rw [V3.scopedTree] at scope

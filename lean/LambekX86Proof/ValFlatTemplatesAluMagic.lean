@@ -98,7 +98,7 @@ theorem magicBody {d m k : UInt64} {s : Bool} (valid : divConstValid d m k s = t
     ∃ u, Effect (native (qcode m k ++ remCode (ISel.magnitude .w64 s d) r)) t u ∧
       u.get .rax = quotient r false (mag s x) (mag s d.toBitVec) ∧ Framed t u divTemps := by
   have lt : k.toNat ≤ 64 := by
-    simp only [divConstValid,Bool.and_eq_true,decide_eq_true_eq] at valid
+    simp only [divConstValid,validDivConst,Bool.and_eq_true,decide_eq_true_eq] at valid
     exact valid.1.2
   obtain ⟨y,h,eq,f⟩ := Effect.magicQ t m k lt
   rw [num,magicQ_eq valid] at eq

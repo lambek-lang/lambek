@@ -39,8 +39,13 @@ private def checkFixture (name src : String) : Bool := Id.run do
   for a in [TargetArch.x86_64,.aarch64,.aarch64Darwin] do
     let .ok ir := emitLLVM p a | return false
     unless ir.contains a.triple && ir.contains a.dataLayout && ir.contains entrySignature &&
-        !ir.contains "inttoptr" && ir.contains "!invariant.load" == (name == "vtable") do
+        !ir.contains "inttoptr" && !ir.contains "getelementptr i8," &&
+        ir.contains "!invariant.load" == (name == "vtable") do
       return false
+    if ["array","arena","vtable"].contains name && !ir.contains "getelementptr inbounds i8," then
+      return false
+    if name == "vtable" then
+      unless ir.contains "load ptr, ptr @static_9" && !ir.contains "ptrtoint" do return false
     if name == "mp_dep_fence" || name == "mp_dep_hw" then
       let loads := (ir.splitOn "\n").filter (·.contains "load atomic ptr")
       unless !loads.isEmpty && loads.all (·.contains " acquire,") do return false
@@ -52,6 +57,64 @@ private def checkFixture (name src : String) : Bool := Id.run do
 
 private def program (fs : List Func) : Prog :=
   {schema := [], packs := [], sigs := [], statics := [], externs := [], funcs := fs, main := 0}
+
+private def fnProgram (main : Func) (extra : PackTable := []) : Prog :=
+  let callee : Func := {
+    id := 1, paramVals := [(0,word)], paramCaps := [], retVals := [word], retCaps := []
+    numVals := 1, numCaps := 1, numPacks := 0, body := .ret [0] [] {} }
+  let pd : PackDecl := {disc := .unit, slotCount := 1, arms := [{valTypes := [.fnPtr 0]}]}
+  {program [main,callee] with packs := (0,pd)::extra, sigs := [(0,signature callee)]}
+
+-- A stored word whose only payload is a function pointer stays a pointer
+-- through construction, the stack round trip and the indirect call.
+private def storedFn : Prog :=
+  let ops : List Instr := [
+    .ghost (.castPosVal 11 8 6 false),
+    .ghost (.castMem (.pack 0 [] [.word false]) 12 2 3 4 4 5),
+    .mem (.mkFnPtr 13 1 0),
+    .mem (.mkPack 0 [] 0 0 {} none [14] none [13] [] []),
+    .mem (.put 12 11 5 6 [] none [14]),
+    .mem (.take 12 11 6 7 [] none [15] (some (1,none))),
+    .mem (.openPack 0 [] 1 {} [15] none [16] [] []),
+    .ghost (.uncastMem 17 12 (some (7,8))),
+    .mem (.popStack 17 2 3 8 9)]
+  let done := ops.foldr Expr.step <| .call (.indirect 16) [0] [] [18] [] {} {} (.ret [18] [0] {})
+  let fail := Expr.exit 0 0
+  let one := Expr.branch (.brUnconsLen 7 3 8 9 10) [done,fail]
+  let nonempty := Expr.branch (.brUnconsLen 4 2 5 6 7) [fail,one]
+  fnProgram {
+    id := 0, paramVals := [], paramCaps := [(0,.effect .exit)], retVals := [word]
+    retCaps := [.effect .exit], numVals := 19, numCaps := 10, numPacks := 2
+    body := .step (.pure (.const .u64 42) [] 0) <|
+      .step (.mem (.pushStack 8 8 0 0 1 1 1 2 3 1 2 3 4)) <|
+      .branch (.brDivLen 1 8 4) [nonempty,fail] }
+
+#guard (emitLLVM storedFn .x86_64).toOption.any fun ir =>
+  ir.contains "store ptr @fn_1, ptr %slot" && ir.contains "load ptr, ptr %slot" &&
+  ir.contains "call fastcc i64 %" && !ir.contains "ptrtoint" && !ir.contains "inttoptr" &&
+  !ir.contains "select i1"
+
+-- A niche sum can overlay the same unit pack with an integer word.
+-- Only this outer slot needs the closed-world code pointer lookup.
+private def mixedFn : Prog :=
+  let pd : PackDecl := {
+    disc := .nicheZero 1, slotCount := 2
+    arms := [{existsQuant := {packs := [0]}, valTypes := [.packSlot 0 [] 0 0]},
+             {valTypes := [.bits (.int .u64),.nz]}] }
+  let invoke := Expr.step (.mem (.openPack 0 [] 2 {} [4] none [7] [] [])) <|
+    .step (.pure (.const .u64 42) [] 8) <|
+    .call (.indirect 7) [8] [] [9] [] {} {} (.ret [9] [] {})
+  fnProgram {
+    id := 0, paramVals := [], paramCaps := [], retVals := [word], retCaps := []
+    numVals := 10, numCaps := 1, numPacks := 3
+    body := .step (.mem (.mkFnPtr 0 1 0)) <|
+      .step (.mem (.mkPack 0 [] 0 0 {} none [1] none [0] [] [])) <|
+      .step (.mem (.mkPack 1 [] 0 1 {packs := [(0,0)]} none [2,3] none [1] [] [])) <|
+      .branch (.brOpenPack 1 [] 1 none [2,3] none
+        [⟨{packs := [2]},[4],[],[]⟩,⟨{},[5,6],[],[]⟩]) [invoke,.ret [5] [] {}] } [(1,pd)]
+
+#guard (emitLLVM mixedFn .x86_64).toOption.any fun ir =>
+  ir.contains "ptrtoint ptr @fn_1" && ir.contains ", ptr @fn_1, ptr null" && !ir.contains "inttoptr"
 
 -- A nullary tail edge followed by an edge that adds an argument. Both
 -- edge kinds are legal LambekIR. Only the first qualifies for musttail.
@@ -422,6 +485,7 @@ def simdOracle (seed mask : Nat) : Option (List UInt64) := do
   !ir.contains "@llvm.x86."
 #guard (emitLLVM relocated .aarch64Darwin).toOption.any fun ir =>
   ir.contains "section \"__TEXT,__const\"" && ir.contains "section \"__DATA_CONST,__const\"" &&
+  ir.contains "getelementptr inbounds (i8, ptr @static_0, i64 1)" &&
   !ir.contains "section \".rodata\""
 
 

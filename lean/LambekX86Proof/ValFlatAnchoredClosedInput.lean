@@ -110,10 +110,7 @@ theorem parameters {m : MSSAProg} {fn : MSSAFunc} {view : ElfView}
     (ok : checkFlatX86 view m = true) (mem : fn ∈ m.funcs) :
     (analyze (envFor m.arch fn) fn.body).input ⊆ fn.params.map Prod.fst := by
   have alloc := checkFlatX86_alloc ok
-  have valid := List.all_eq_true.mp (Bool.and_eq_true_iff.mp alloc).2 _ mem
-  have v3 := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
-  simp only [V3.valid,Bool.and_eq_true] at v3
-  have scope : V3.scopeOK m.arch fn = true := v3.1.1.1.1.1.1.1.1.1
+  have scope := allocScope alloc mem
   have scalar := (scalarFunc ok mem).2.2.2
   intro x hit
   by_cases defined : x ∈ fn.params.map Prod.fst

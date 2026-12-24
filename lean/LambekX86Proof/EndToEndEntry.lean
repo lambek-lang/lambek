@@ -85,7 +85,7 @@ structure Ports (f : Func) : Prop where
   word : ∃ w vs, f.retVals = .bits (.int w) :: vs
 
 theorem ports (ok : entryOK p = true) : ∃ f, p.lookupFunc? p.main = some f ∧ Ports f := by
-  obtain ⟨fn,hit,h⟩ := ValMach.anySome (show (p.lookupFunc? p.main).any entryPorts = true from (Bool.and_eq_true_iff.mp ok).1)
+  obtain ⟨fn,hit,h⟩ := ValMach.anySome (show (p.lookupFunc? p.main).any entryPorts = true from ok)
   simp only [entryPorts,Bool.and_eq_true,decide_eq_true_eq,List.isEmpty_iff,
     Bool.or_eq_true] at h
   obtain ⟨⟨⟨q,v⟩,c⟩,r⟩ := h

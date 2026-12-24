@@ -73,6 +73,13 @@ private def early : Prog :=
 private def changeFirst (p : MSSAProg) (f : MSSAFunc → MSSAFunc) :=
   { p with funcs := p.funcs.modify 0 f }
 
+-- Lower resolves jumps lexically, while MSSASem updates its join table dynamically.
+#guard arches.all fun arch => (pipeline arch (program [base])).toOption.any fun p =>
+  let nested (j : JoinId) := changeFirst p fun f =>
+    let g := { f with body := .jp 0 [] f.body (.jp j [] (.jmp 0 []) (.jmp j [])) }
+    { g with spilledExpr := RegAlloc.spillExpr arch g (RegAlloc.homes g) }
+  !checkAlloc (nested 0) && checkAlloc (nested 1)
+
 #guard arches.all fun arch => (pipeline arch leaf).toOption.any fun p =>
   let r := (targetABI arch .fast).argGprs.headD (.x86Gpr .rax)
   !checkAlloc (changeFirst p fun f =>
@@ -304,6 +311,38 @@ private def readAcross (arch : ArchId) (ro dep keep : Bool) :=
       if w == .u8 || w == .u16 || op == .rol || op == .ror then
         guarded.inputs == legacy.inputs && guarded.clobbers == legacy.clobbers
       else guarded.inputs.isEmpty && guarded.clobbers.isEmpty
+
+-- Check the greedy choice as well as the final checked Kempe coloring.
+private def shiftCountInCl (p : CapMachProg) (count : Nat) : Bool :=
+  (checkedBlock p).any fun f =>
+    let ps := RegAlloc.liveness .x86_64 f
+    let a := targetABI .x86_64 f.cc
+    let facts := RegAlloc.facts f ps
+    let ev := RegAlloc.spillFunc a f.classes facts ps
+    let colors := ps.foldl (RegAlloc.paint a f.classes facts ev) (Array.replicate f.classes.size none)
+    let cl := NativeReg.x86Gpr .rcx
+    !f.hasBmi2 .x86_64 && RegAlloc.regAt colors count == some cl &&
+      RegAlloc.regAt (RegAlloc.homes f) count == some cl
+
+-- All four join parameters compete for the same incoming register.
+-- The first three die before the shift and could otherwise take RCX.
+#guard
+  let p := block .x86_64 [(0,.gpr)] (List.replicate 8 .gpr) [] [0]
+  shiftCountInCl { p with funcs := p.funcs.map fun f => { f with
+    body := .jp 0 [(1,.gpr),(2,.gpr),(3,.gpr),(4,.gpr)]
+      (.step (.alu .add .u64 1 2 5) <| .step (.alu .add .u64 5 3 6) <|
+       .step (.alu .shl .u64 6 4 7) (.ret [7] f.abi))
+      (.jmp 0 [0,0,0,0]) } } 4
+
+-- The inner count comes from the outer header. Its shift runs one
+-- loop level deeper than the incoming parallel copy.
+#guard
+  let p := block .x86_64 [(0,.gpr),(1,.gpr)] (List.replicate 5 .gpr) [] [0]
+  shiftCountInCl { p with funcs := p.funcs.map fun f => { f with
+    body := .loop [0] [(2,.gpr)] <| .branch (.testNz 2) [
+      .loop [2] [(3,.gpr)] <| .step (.alu .shl .u64 1 3 4) <|
+        .branch (.testNz 4) [.contLoop [4],.ret [4] f.abi],
+      .contLoop [1]] } } 3
 
 private def constrained (arch : ArchId) :=
   block arch [(0,.gpr),(1,.gpr),(2,.gpr)] (List.replicate 5 .gpr)

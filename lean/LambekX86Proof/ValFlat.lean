@@ -64,13 +64,7 @@ def entryABI (f : MSSAFunc) : Bool :=
 def checkEntry (m : MSSAProg) : Bool :=
   (m.funcs.find? (·.id == m.main)).any entryABI
 
-def divConstValid (d magic shift : UInt64) (signed : Bool) : Bool :=
-  let n := ISel.magnitude .w64 signed d
-  d != 0 && shift.toNat ≤ 64 && decide (
-    let t := 2 ^ shift.toNat
-    let prod := (2^64 + magic.toNat) * n
-    0 < n ∧ (shift.toNat = 0 → n = 1) ∧
-    2^64 * t ≤ prod ∧ prod ≤ 2^64 * t + t ∧ prod < 2^64 * t + n)
+abbrev divConstValid := LambekBackend.validDivConst
 
 def immutableRemat : RematRecipe → Bool
   | .imm _ | .fnAddr _ | .staticAddr _ _ => true
@@ -112,23 +106,12 @@ def checkScalarArms (m : MSSAProg) : List MSSAExpr → Bool
   | e :: es => checkScalarExpr m e && checkScalarArms m es
 end
 
-mutual
-def joinIds : MSSAExpr → List LambekSpec.JoinId
-  | .step _ n | .call _ _ _ _ n | .join _ _ n | .loop _ _ n => joinIds n
-  | .jp j _ b n => j :: (joinIds b ++ joinIds n)
-  | .spawn _ _ _ b n => joinIds b ++ joinIds n
-  | .branch _ es => joinIdsArms es
-  | _ => []
-
-def joinIdsArms : List MSSAExpr → List LambekSpec.JoinId
-  | [] => []
-  | e :: es => joinIds e ++ joinIdsArms es
-end
+abbrev joinIds := MSSAExpr.joinIds
+abbrev joinIdsArms := MSSAExpr.joinIdsArms
 
 def checkScalarFunc (m : MSSAProg) (f : MSSAFunc) : Bool :=
   f.classes.all (fun c => c.all (· == .gpr)) &&
   f.alloc.all (fun (_, loc) => match loc with | .remat q => immutableRemat q | _ => true) &&
-  LambekSpec.Verify.unique (joinIds f.body) &&
   f.feats.isEmpty &&
   f.abi.args.all (·.cls == .gpr) && f.abi.rets.all (·.cls == .gpr) &&
   checkScalarExpr m f.body
@@ -400,16 +383,6 @@ private def featureMain : Prog :=
                          numVals := 1, depRegs := [], body := .step (.movImm 42 0) (.ret [0] abi1)
                          spilledExpr := .trap, roRemat := [], alloc := [(0, .reg (.x86Gpr .rax))] }
   !checkScalarMSSA ⟨.x86_64, [f0, f1], [], [], 0, []⟩
-
--- Reject shadowed join IDs (Lower resolves lexically; MSSASem updates joins dynamically).
-#guard
-  let abi := callABI .x86_64 .fast [] [.gpr]
-  let body := MSSAExpr.jp 0 [] (.step (.movImm 11 0) (.ret [0] abi))
-    (.jp 1 [] (.jmp 0 []) (.jp 0 [] (.step (.movImm 22 1) (.ret [1] abi)) (.jmp 1 [])))
-  let f : MSSAFunc := { id := 0, cc := .fast, abi, params := [], classes := #[some .gpr, some .gpr]
-                        numVals := 2, depRegs := [], body, spilledExpr := body, roRemat := []
-                        alloc := [(0, .reg (.x86Gpr .rax)), (1, .reg (.x86Gpr .rax))] }
-  !checkScalarMSSA ⟨.x86_64, [f], [], [], 0, []⟩
 
 -- Reject non-power-of-two stackAlloc alignment (would be masked by max-merging with align 4).
 #guard
